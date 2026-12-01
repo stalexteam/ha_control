@@ -13075,7 +13075,7 @@ var J0 = Object.defineProperty, Y = (t, e, n, i) => {
     (r = t[s]) && (o = r(e, n, o) || o);
   return o && J0(e, n, o), o;
 };
-const ex = "0.30.0", tl = class tl extends zt {
+const ex = "0.30.1", tl = class tl extends zt {
   constructor() {
     super(), this.narrow = !1, this.plan = null, this.automationsMenu = null, this.loadError = null, this.selection = null, this.toolId = "select", this.wallType = "bearing", this.thickness = ef.bearing, this.boxMeasure = "inner", this.grid = !0, this.mode = "plan", this.bindFilter = "unbound", this.bindQuery = "", this.railCollapsed = !1, this.showAll = {}, this.zoneQuery = "", this.cones = !0, this.nextProps = $1(), this.nextObj = Qw(), this.planView = { x: -1e3, y: -1e3, scale: 0.08 }, this.powerView = { x: -40, y: -40, scale: 1 }, this.placeDeviceId = null, this.size = { w: 0, h: 0 }, this.dialog = null, this.notice = null, this.fieldNotice = null, this.pendingDraft = null, this.ruleDraft = null, this.plans = [], this.deleting = !1, this.history = null, this.lazyPower = Tu(), this.loading = !1, this.needFit = !1, this.needPowerFit = !1, this.drafts = new vy(), this.resizeObs = null, this.session = new l$(this), this.haMeta = new a$(this), this.feed = new $y(this, () => {
       var i;
