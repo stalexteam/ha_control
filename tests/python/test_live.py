@@ -627,6 +627,33 @@ def test_changed_at_is_long_ago_after_a_return_from_no_data(env):
     asyncio.run(go())
 
 
+def test_an_attribute_update_after_a_return_from_no_data_keeps_it_long_ago(env):
+    """L2: an attribute-only update (same state value, same last_changed) keeps the return marker, so a changed rule
+    saved later still counts the source of its Held input as held long ago (a return from no data never restarts it)."""
+    async def go():
+        hass = FakeHass()
+        live = await _start(env, hass, _held_plan())
+        eid = "binary_sensor.leak"
+
+        def fire(old, new):
+            hass.states.d[eid] = new
+            env.tracked[-1]["cb"](types.SimpleNamespace(
+                data={"entity_id": eid, "old_state": types.SimpleNamespace(state=old, attributes={}, last_changed=None),
+                      "new_state": hass.states.get(eid)},
+                context=Context(),
+            ))
+
+        hass.states.changed[eid] = datetime.datetime.now().timestamp()
+        fire("unavailable", "off")  # back from no data now
+        fire("off", "off")  # an attribute update: the value and last_changed stay
+        assert live._changed_at(eid) == -math.inf
+        live.engine.load_plans([])
+        live.reload()  # the rule starts anew, as after a changed Save
+        assert _held_detail(live) == "off 5 / 5 min"
+
+    asyncio.run(go())
+
+
 def test_held_at_ha_start_counts_as_held_long_ago(env):
     async def go():
         hass = FakeHass()
@@ -2016,6 +2043,35 @@ def test_stop_leaves_no_expected_state_timer(env):
         assert [t for t in env.later if t["on"]]
         await live.async_stop()
         assert not [t for t in env.later if t["on"]]
+
+    asyncio.run(go())
+
+
+def test_a_heating_done_due_during_the_stop_store_writes_is_not_half_applied(env, monkeypatch):
+    """L1: time passes while async_stop awaits its store writes. A rule timer due then (here the boiler's "heating
+    done -> manual + off") must not send a command whose new state the stopped runtime no longer stores: after the
+    reload the rule would be restored into the older state (back in auto, switching the boiler on again)."""
+    async def go():
+        hass = FakeHass()
+        FakeStore.contents[BOILER_KEY] = {"p1": {"r1": "auto"}}
+        live = await _xstart(env, hass, _boiler_plan(), [0.0], **{**BOILER_HEATING, "sensor.bp": "0"})
+        await asyncio.gather(*hass.tasks)
+        assert hass.services.calls == [] and live.engine.snapshot("p1")["r1"]["boiler"]["phase"] == "heating"
+        clock = [time.time() + 61]  # past the 60 s grace of auto entered with the relay on: "heating done" is due
+        live.engine._now = lambda: clock[0]
+        save = FakeStore.async_save
+
+        async def slow_save(self, data):  # a store write takes time: the timers armed meanwhile fire
+            await save(self, data)
+            for t in [t for t in env.later if t["on"]]:
+                t["on"] = False
+                t["action"](datetime.datetime.now())
+
+        monkeypatch.setattr(FakeStore, "async_save", slow_save)
+        await live.async_stop()
+        await asyncio.gather(*hass.tasks)
+        assert hass.services.calls == []  # the engine stopped before the first write: nothing sent while stopping
+        assert FakeStore.contents[BOILER_KEY] == {"p1": {"r1": "auto"}}  # the state at the stop, as sent
 
     asyncio.run(go())
 

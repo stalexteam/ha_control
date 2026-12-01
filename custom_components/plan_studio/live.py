@@ -286,27 +286,31 @@ class LiveRuntime:
         if self._unstarted is not None:
             self._unstarted()
             self._unstarted = None
-        try:  # a pending mode save would be lost for an entry reload within its delay
-            await self._boiler_store.async_save(self.engine.modes())
-        except Exception:  # noqa: BLE001 - stopping must go on
-            _LOGGER.warning("could not save the boiler modes", exc_info=True)
-        try:  # likewise the running timed switches, restored on the next start
-            await self._timed_store.async_save(self.engine.runs())
-        except Exception:  # noqa: BLE001 - stopping must go on
-            _LOGGER.warning("could not save the timed runs", exc_info=True)
-        try:  # likewise the outside light pauses
-            await self._outside_store.async_save(self.engine.pauses())
-        except Exception:  # noqa: BLE001 - stopping must go on
-            _LOGGER.warning("could not save the outside light pauses", exc_info=True)
-        try:  # likewise the light motion control modes
-            await self._motion_store.async_save(self.engine.motion_modes())
-        except Exception:  # noqa: BLE001 - stopping must go on
-            _LOGGER.warning("could not save the light motion control modes", exc_info=True)
-        try:  # likewise the virtual switch states
-            await self._virtual_store.async_save(self.virtual.dump())
-        except Exception:  # noqa: BLE001 - stopping must go on
-            _LOGGER.warning("could not save the virtual switch states", exc_info=True)
-        self.engine.load_plans([], unload=True)  # cancels every rule timer; switches no boiler relay or timed device
+        # Every state to keep is taken at this one moment and the engine is unloaded before the first await: a rule
+        # timer firing during the writes would send a command whose new state (a stopped runtime drops its report)
+        # no store would hold, so the next start would restore the older one (a boiler back in auto, a finished run).
+        # A pending save would be lost for an entry reload within its delay: the stores are written now.
+        saves: list[tuple[Store, object, str]] = []
+        for store, snapshot, what in (
+            (self._boiler_store, self.engine.modes, "the boiler modes"),
+            (self._timed_store, self.engine.runs, "the timed runs"),  # restored on the next start
+            (self._outside_store, self.engine.pauses, "the outside light pauses"),
+            (self._motion_store, self.engine.motion_modes, "the light motion control modes"),
+            (self._virtual_store, self.virtual.dump, "the virtual switch states"),
+        ):
+            try:
+                saves.append((store, snapshot(), what))
+            except Exception:  # noqa: BLE001 - stopping must go on
+                _LOGGER.warning("could not save %s", what, exc_info=True)
+        try:
+            self.engine.load_plans([], unload=True)  # cancels every rule timer; switches no boiler relay or timed device
+        except Exception:  # noqa: BLE001 - stopping must go on: the states are written
+            _LOGGER.exception("unloading the rules failed")
+        for store, data, what in saves:
+            try:
+                await store.async_save(data)
+            except Exception:  # noqa: BLE001 - stopping must go on
+                _LOGGER.warning("could not save %s", what, exc_info=True)
 
     @callback
     def _save_positions(self) -> None:
@@ -352,7 +356,7 @@ class LiveRuntime:
         elif new.state not in ("unavailable", "unknown"):
             if old is None or old.state in ("unavailable", "unknown"):
                 self._returned[data["entity_id"]] = new.last_changed
-            else:
+            elif old.state != new.state:  # an attribute update keeps the marker: the state did not change
                 self._returned.pop(data["entity_id"], None)
         self._deliver(data["entity_id"], _pair(old), _pair(new), (event.context.id, event.context.parent_id))
 
