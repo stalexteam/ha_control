@@ -639,13 +639,13 @@ class _Rule:
 
     def stop(self) -> None:
         """Cancel every timer: the debounce, the time / held inputs, the boiler's, the timed run's, the pause's, the
-        auto-return's, the silence's and the power-cycle's."""
+        auto-return's, the stuck sensor's and the power-cycle's."""
         self.cancel()
         if self.outside is not None:
             self.outside.stop()
         if self.motion_light is not None:
             self.motion_light.stop()
-            self.motion_light.stop_quiet()
+            self.motion_light.stop_stuck()
         if self.beurer is not None:
             self.beurer.stop()
         for i in self.all_inputs:
@@ -730,7 +730,7 @@ class RuleEngine:
         on_pauses: "Callable[[dict[str, dict[str, float]]], None]" = lambda pauses: None,
         on_motion_modes: "Callable[[dict[str, dict[str, dict]]], None]" = lambda modes: None,
         reports: "Callable[[str], tuple[float | None, float | None]]" = lambda eid: (None, None),
-        reported: "Callable[[str], float | None]" = lambda eid: None,
+        last_changed: "Callable[[str], float | None]" = lambda eid: None,
     ) -> None:
         self._lookup = lookup
         self._now = now  # epoch seconds
@@ -739,9 +739,10 @@ class RuleEngine:
         self._local = local  # epoch seconds -> aware datetime in the HA time zone
         self._changed_at = changed_at  # entity id -> epoch seconds of its HA last_changed
         self._reports = reports  # entity id -> (its latest report epoch s, its report period s), None for unknown
-        # entity id -> epoch s of its latest report (live.py: the statistics, else HA's last_reported of its state);
-        # None when unknown. Asked only for the motion sensors of Light motion control rules that read motion.
-        self._reported = reported
+        # entity id -> epoch s of HA's last_changed of its state as it is (a return from no data: the return, not
+        # "long ago" as changed_at); None when unknown. Asked only for the motion sensors of Light motion control rules
+        # that read motion (a sensor stuck at motion, owner decisions §5).
+        self._last_changed = last_changed
         self._started = False  # the first load_plans is the HA start
         self._rules: dict[Key, _Rule] = {}
         self._order: dict[Key, int] = {}  # referenced rules before their consumers
@@ -1007,7 +1008,7 @@ class RuleEngine:
         old = prev.motion_light if prev is not None else None
         if old is not None and old.ident == m.ident:
             old.stop()
-            old.stop_quiet()  # the evaluation arms the silence wake anew (the report times are not the rule's)
+            old.stop_stuck()  # the evaluation arms the stuck wake anew (the on-since is HA's, not the rule's)
             m.take(old)
             rule.last, rule.failed = prev.last, prev.failed
             if prev.sig != rule.sig:
@@ -1161,7 +1162,7 @@ class RuleEngine:
             trace.append(t)
             values.append(t["value"] if t["value"] is None or not i.negate else not t["value"])
         if rule.motion_light is not None:
-            self._motion_quiet(rule, values, trace)
+            self._motion_stuck(rule, values, trace)
         rule.known = [k if v is None else v for v, k in zip(values, rule.known)]
         # an input unknown at the previous verdict change takes its first known value as its basis: arriving is no
         # change, its next move is
@@ -2201,37 +2202,37 @@ class RuleEngine:
         self._settle({key})
         self._flush()
 
-    def _motion_quiet(self, rule: _Rule, values: "list[bool | None]", trace: "list[dict]") -> None:
+    def _motion_stuck(self, rule: _Rule, values: "list[bool | None]", trace: "list[dict]") -> None:
         """Owner decisions §5, at every evaluation of a motion light rule, before any decision: its motion sensors
-        that read motion but have sent no report for SILENT s are silent (their values and trace entries: an own
-        sensor clear, a neighbour no data; detail "silent"), so the motion end, the presence hold, the auto-return and
-        entering auto see the effective motion. The rule's one silence wake is (re)armed at the next silence; none
-        while disabled. Report times are asked only for the sensors reading motion."""
+        that have read motion without a break for STUCK s (since HA's last_changed) are stuck (their values and trace
+        entries: an own sensor clear, a neighbour no data; detail "stuck"), so the motion end, the presence hold, the
+        auto-return and entering auto see the effective motion. The rule's one stuck wake is (re)armed at the next own
+        sensor's stuck moment; none while disabled. last_changed is asked only for the sensors reading motion."""
         m = rule.motion_light
         assert m is not None
         now = self._now()
 
-        def reported(k: int) -> "float | None":
+        def since(k: int) -> "float | None":
             eid = rule.inputs[k].eid
-            return self._reported(eid) if eid else None
+            return self._last_changed(eid) if eid else None
 
-        wake = m.quiet(values, reported, now)
-        for k in m.silent:
-            trace[k]["value"], trace[k]["detail"] = values[k], "silent"
+        wake = m.find_stuck(values, since, now)
+        for k in m.stuck:
+            trace[k]["value"], trace[k]["detail"] = values[k], "stuck"
         if not rule.enabled:
             wake = None  # a disabled rule arms no timers
-        if m.quiet_timer is not None and m.quiet_timer[0] != wake:
-            m.stop_quiet()
-        if wake is not None and m.quiet_timer is None:
+        if m.stuck_timer is not None and m.stuck_timer[0] != wake:
+            m.stop_stuck()
+        if wake is not None and m.stuck_timer is None:
             key = rule.key
-            m.quiet_timer = (wake, self._schedule(max(0.0, wake - now), lambda: self._motion_quiet_wake(key, m)))
+            m.stuck_timer = (wake, self._schedule(max(0.0, wake - now), lambda: self._motion_stuck_wake(key, m)))
 
-    def _motion_quiet_wake(self, key: Key, m: MotionLight) -> None:
-        """A motion sensor of the rule may have gone silent."""
+    def _motion_stuck_wake(self, key: Key, m: MotionLight) -> None:
+        """A motion sensor of the rule may have got stuck."""
         rule = self._rules.get(key)
         if rule is None or rule.motion_light is not m:
             return
-        m.quiet_timer = None
+        m.stuck_timer = None
         self._settle({key})
         self._flush()
 
@@ -2875,21 +2876,6 @@ class RuleEngine:
             self._echo_arrived(entity_id, st)
         self._resend(entity_id)  # after the inputs: a newer firing has already dropped stale waiting actions
         self._flush()
-
-    def handle_report(self, entity_id: str) -> None:
-        """A report of the entity's unchanged state (live.py: Home Assistant's state_reported, after the statistics took
-        it; a change comes through handle_state). A Light motion control rule reading the entity as a motion sensor
-        (its own or a neighbour) is evaluated again: its silence moves, or ends with motion again (owner decisions
-        §5). No other rule follows a report."""
-        dirty: set[Key] = set()
-        for key in self._readers.get(entity_id, ()):
-            rule = self._rules[key]
-            m = rule.motion_light
-            if m is not None and any(rule.inputs[k].eid == entity_id for k in m.motion_inputs()):
-                dirty.add(key)
-        if dirty:
-            self._settle(dirty)
-            self._flush()
 
     def command_refused(self, entity_id: str, by: object) -> None:
         """A virtual switch refused the latest command to it (a rule loop: it changed too fast, live.py): an echo of it

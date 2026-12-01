@@ -1260,6 +1260,8 @@ async def _mstart(env, hass, stored=None, light="off", pir="off"):
         FakeStore.contents[MOTION_KEY] = stored
     hass.services.known |= {("light", "turn_on"), ("light", "turn_off")}
     hass.states.d.update({"light.k": light, "binary_sensor.pir": pir})
+    # the sensor's last_changed: now (a fake state otherwise dates from 1970, a motion sensor reading on is stuck)
+    hass.states.changed.setdefault("binary_sensor.pir", time.time())
     live = env.live.LiveRuntime(hass, FakePlans([_motion_plan()]))
     await live.async_start()
     return live
@@ -1333,56 +1335,39 @@ def _armed(env, delay):
     return [t for t in env.later if t["on"] and abs(t["delay"] - delay) < 1e-6]
 
 
-def test_a_silent_motion_sensor_counts_from_ha_last_reported_and_its_reports_reach_the_rule(env):
-    """0.31.0 (owner decisions §5): no report recorded yet -> HA's last_reported of the sensor's state is its latest
-    report (the start after an HA start, the real one after an entry reload or a Save); a repeated report of the same
-    state (state_reported) goes to the statistics and then to the rule: the silence moves, and a silent sensor
-    reporting motion is motion again."""
+def test_a_stuck_motion_sensor_counts_from_last_changed_and_from_a_return_from_no_data(env):
+    """0.31.0 (owner decisions §5): a motion sensor of a Light motion control rule reading motion counts from HA's
+    last_changed of its state; one back from no data reading motion counts from the return (a Held input takes that
+    return as changed long ago: _changed_at, -inf). A report of the unchanged state is not delivered to the rules."""
     async def go():
         clock = [10_000.0]
         env.live.time = types.SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
         hass = FakeHass()
-        plain = hass.states.get
-
-        def get(eid):  # the sensor's state as HA holds it: last reported 100 s before the runtime starts
-            st = plain(eid)
-            if st is not None and eid == "binary_sensor.pir":
-                st.last_reported = st.last_updated = datetime.datetime.fromtimestamp(9_900, datetime.timezone.utc)
-            return st
-
-        hass.states.get = get
+        pir = "binary_sensor.pir"
+        hass.states.changed[pir] = 9_000.0  # reads motion since 1000 s before the runtime starts
         live = await _mstart(env, hass, pir="on")
         await asyncio.gather(*hass.tasks)
-        assert [c[1] for c in hass.services.calls] == ["turn_on"] and live.readings.last("binary_sensor.pir") is None
-        (wake,) = _armed(env, 500)  # 600 s after HA's last_reported
-        clock[0] = 10_300.0
-        env.reported[-1]["cb"](_ev("binary_sensor.pir", _st("on", 10_300)))  # the same state reported again
-        assert live.readings.last("binary_sensor.pir") == 10_300 and not wake["on"]
-        (wake,) = _armed(env, 600)
-        clock[0] = 10_900.0
+        assert [c[1] for c in hass.services.calls] == ["turn_on"]
+        (wake,) = _armed(env, 200)  # 1200 s after last_changed
+        seen = []
+        live.engine.handle_state = lambda *a, **k: seen.append(a)
+        env.reported[-1]["cb"](_ev(pir, _st("on", 10_050)))  # the same state reported again: the statistics only
+        assert seen == [] and wake["on"]
+        del live.engine.handle_state
+        clock[0] = hass.states.changed[pir] = 10_100.0
+        _boiler_event(env, hass, pir, "unavailable", old="on")
+        assert not wake["on"]
+        clock[0] = hass.states.changed[pir] = 10_110.0
+        _boiler_event(env, hass, pir, "on", old="unavailable")  # back reading motion
+        assert live._changed_at(pir) == -math.inf
+        (wake,) = _armed(env, 1200)  # from the return
+        tr = live.engine.snapshot("p1")["r1"]
+        assert tr["motionLight"]["sensors"][0]["state"] == "on" and "pending" not in tr
+        clock[0] = 11_310.0
         wake["on"] = False
         wake["action"](datetime.datetime.now())
         tr = live.engine.snapshot("p1")["r1"]
-        assert tr["motionLight"]["sensors"][0]["state"] == "silent" and tr["pending"]["at"] == 11_080_000
-        clock[0] = 11_000.0
-        env.reported[-1]["cb"](_ev("binary_sensor.pir", _st("on", 11_000)))  # motion again
-        tr = live.engine.snapshot("p1")["r1"]
-        assert tr["motionLight"]["sensors"][0]["state"] == "on" and "pending" not in tr and tr["verdict"] is True
-
-    asyncio.run(go())
-
-
-def test_a_failing_rule_report_does_not_stop_the_statistics(env):
-    async def go():
-        hass = FakeHass()
-        live = await _mstart(env, hass, pir="on")
-
-        def boom(eid):
-            raise RuntimeError("boom")
-
-        live.engine.handle_report = boom
-        env.reported[-1]["cb"](_ev("binary_sensor.pir", _st("on", 100)))  # logged, not raised
-        assert live.readings.last("binary_sensor.pir") == 100
+        assert tr["motionLight"]["sensors"][0]["state"] == "stuck" and tr["pending"]["at"] == 11_490_000
 
     asyncio.run(go())
 
@@ -2193,6 +2178,8 @@ def test_a_heating_done_due_during_the_stop_store_writes_is_not_half_applied(env
 async def _light_start(env, hass, clock, plan=None, **states):
     """The kitchen light motion control rule (light.k, binary_sensor.pir) with a manual clock for the expected states."""
     hass.services.known |= {("light", "turn_on"), ("light", "turn_off")}
+    # the sensor's last_changed: now (a fake state otherwise dates from 1970, a motion sensor reading on is stuck)
+    hass.states.changed.setdefault("binary_sensor.pir", time.time())
     return await _xstart(env, hass, plan or _motion_plan(), clock,
                          **{"light.k": "off", "binary_sensor.pir": "off", **states})
 

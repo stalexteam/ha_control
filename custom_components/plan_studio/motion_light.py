@@ -4,8 +4,8 @@ relay (without a button the rule is always in auto). A change of the light made 
 auto the rule adapts to it. In auto the daylight coming switches a held light off at once, and an optional blocker (any
 on / off device, normally a virtual switch "Sleep") switches it off and keeps the rule from acting while it reads the
 chosen state. With presence the light is kept on when the zone's motion ends while no motion sensor of a neighbouring
-zone is active, until one becomes active (someone sits still), up to HOLD_MAX. A motion sensor that reads motion but
-has sent no report for SILENT s is "silent": no motion (a neighbour: no data) until its next report. Must not import
+zone is active, until one becomes active (someone sits still), up to HOLD_MAX. A motion sensor that has read motion
+without a break for STUCK s is "stuck": no motion (a neighbour: no data) until it reads something else. Must not import
 homeassistant.
 
 The rule engine owns the I/O (the sensor and daylight inputs, the holder slots, timers and trace frames); this module
@@ -20,7 +20,7 @@ Lookup = Callable[[str], "tuple[str, dict] | None"]
 
 BUTTONS = ("smart_button", "wall_switch")
 HOLD_MAX = 1800  # s: the longest presence hold without a neighbour's motion (spec presence hold §3)
-SILENT = 600  # s: a motion sensor reading motion with no report for this long counts as clear (owner decisions §5)
+STUCK = 1200  # s: a motion sensor reading motion without a break this long counts as clear (owner decisions §5)
 
 
 def _str(v: object) -> str | None:
@@ -120,9 +120,9 @@ class MotionLight:
         self.left: str | None = None
         self.zone_was: "list[bool | None]" = []
         self.next_to: "list[bool | None]" = []
-        # the silent motion sensors (input indices) as of the latest evaluation, and the one wake at the next silence
-        self.silent: set[int] = set()
-        self.quiet_timer: "tuple[float, Callable[[], None]] | None" = None
+        # the stuck motion sensors (input indices) as of the latest evaluation, and the one wake at the next own one
+        self.stuck: set[int] = set()
+        self.stuck_timer: "tuple[float, Callable[[], None]] | None" = None
 
     def inputs(self) -> "list[dict]":
         """The rule's inputs, in this order: the motion sensors, then the daylight (when set), then the blocker (when
@@ -151,11 +151,11 @@ class MotionLight:
             self.timer[1]()
             self.timer = None
 
-    def stop_quiet(self) -> None:
-        """Cancel the silence wake (the rule's evaluation arms it again while needed)."""
-        if self.quiet_timer is not None:
-            self.quiet_timer[1]()
-            self.quiet_timer = None
+    def stop_stuck(self) -> None:
+        """Cancel the stuck wake (the rule's evaluation arms it again while needed)."""
+        if self.stuck_timer is not None:
+            self.stuck_timer[1]()
+            self.stuck_timer = None
 
     def state(self, lookup: Lookup) -> str | None:
         st = lookup(self.eid) if self.eid else None
@@ -175,25 +175,27 @@ class MotionLight:
         k = self.neighbour_at
         return list(range(len(self.sensors))) + list(range(k, k + len(self.neighbours)))
 
-    def quiet(self, values: "list[bool | None]", reported: "Callable[[int], float | None]", now: float) -> "float | None":
-        """Owner decisions §5: a motion sensor reading motion (values, before any decision) whose latest report
-        (reported(input index), epoch s; None: unknown, never silent) is SILENT s old is silent until its next report:
-        no motion for one of the rule's own sensors, no data for a neighbour (it tells nothing). Changes `values` in
-        place and records the silent inputs in `silent`; only a sensor reading motion is asked. Returns the epoch s the
-        next one goes silent at (None: none)."""
-        self.silent = set()
+    def find_stuck(self, values: "list[bool | None]", since: "Callable[[int], float | None]", now: float) -> "float | None":
+        """Owner decisions §5: a motion sensor reading motion (values, before any decision) since(input index) epoch s
+        (HA's last_changed: it turned on, or came back from no data reading on; None: unknown, never stuck) for STUCK s
+        or longer is stuck until it reads something else: no motion for one of the rule's own sensors, no data for a
+        neighbour (it tells nothing). Changes `values` in place and records the stuck inputs in `stuck`; only a sensor
+        reading motion is asked. Returns the epoch s the next own sensor gets stuck at (None: none); a neighbour needs
+        no wake (it can only leave being stuck by a change, and the zone's motion end reads it at that moment)."""
+        self.stuck = set()
         wake: float | None = None
         for k in self.motion_inputs():
             if k >= len(values) or values[k] is not True:
                 continue
-            last = reported(k)
-            if last is None:
+            on = since(k)
+            if on is None:
                 continue
-            if now >= last + SILENT:
-                values[k] = False if k < len(self.sensors) else None
-                self.silent.add(k)
-            elif wake is None or last + SILENT < wake:
-                wake = last + SILENT
+            own = k < len(self.sensors)
+            if now >= on + STUCK:
+                values[k] = False if own else None
+                self.stuck.add(k)
+            elif own and (wake is None or on + STUCK < wake):
+                wake = on + STUCK
         return wake
 
     def motion(self, values: "list[bool | None]") -> bool:
@@ -370,7 +372,7 @@ class MotionLight:
             "mode": self.mode,
             "motion": self.motion(values),
             "sensors": [{"id": s, "name": label,
-                         "state": "silent" if k in self.silent else None if v is None else "on" if v else "off"}
+                         "state": "stuck" if k in self.stuck else None if v is None else "on" if v else "off"}
                         for k, (s, label, v) in enumerate(zip(self.sensors, labels, values))],
             "dark": None if self.daylight is None else self.dark(values),
             "light": light,
