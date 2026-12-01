@@ -87,8 +87,8 @@ export function deviceLive(d: Device, states: HassStates): DeviceLive {
       look = v === 'playing' ? 'on' : v === undefined || v === 'unavailable' || v === 'unknown' ? 'no-data' : 'off';
       break;
     }
-    // A valve may be a `switch` entity: the server maps open = on, closed = off.
-    case 'valve': read(b.state, ['open', 'on'], ['closed', 'off']); break;
+    // A valve may be a `switch` entity: the server maps open = on, closed = off. A moving valve looks like its target.
+    case 'valve': read(b.state, ['open', 'opening', 'on'], ['closed', 'closing', 'off']); break;
     default: break;
   }
   const out: DeviceLive = { look };

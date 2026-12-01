@@ -38,8 +38,8 @@ export function timedEvents(d: Device | undefined): string | null {
   const p = d?.props;
   if (p?.kind === 'wall_switch') return t('timed.events.wall');
   if (p?.kind !== 'smart_button') return null;
-  const start = t('timed.events.start').replace('{e}', trigger(p.on));
-  return `${start}, ${p.separateOff ? t('timed.events.stop').replace('{e}', trigger(p.off)) : t('timed.events.noStop')}`;
+  const start = t('timed.events.start').replace('{e}', () => trigger(p.on));
+  return `${start}, ${p.separateOff ? t('timed.events.stop').replace('{e}', () => trigger(p.off)) : t('timed.events.noStop')}`;
 }
 
 const num = (v: string): number => (v.trim() === '' ? NaN : Number(v));

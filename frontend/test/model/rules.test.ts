@@ -404,6 +404,17 @@ describe('rules model', () => {
         { beurer: { heater: 'h', source: 'p', above: 200, keep: 10, every: 30 } }])
         expect(probs(control(o)), JSON.stringify(o)).toContain('control');
     });
+    it('control-auto: a When auto list needs a smart button source with an Auto action; no auto list, no problem', () => {
+      const auto = (ok: (id: string) => boolean, r: Rule) => ruleProblems([r], r, exists, undefined, undefined, undefined, undefined, undefined, undefined, ok);
+      const withAuto = (c: Partial<NonNullable<Rule['control']>> = {}) => control({}, { auto: [{ device: 'l', do: 'on' }], ...c });
+      expect(auto(() => true, withAuto())).toEqual([]);
+      expect(auto(id => id !== 'b', withAuto())).toEqual(['control-auto']);
+      expect(auto(id => id === 'b2', withAuto({ sources: [{ button: 'b' }, { button: 'b2' }] }))).toEqual([]);
+      expect(auto(() => true, withAuto({ sources: [{ source: { device: 'w' } }] }))).toEqual(['control-auto']); // no button source at all
+      expect(auto(() => false, control())).toEqual([]);
+      expect(auto(() => false, control({}, { auto: [] }))).toEqual([]);
+      expect(probs(withAuto())).toEqual([]); // no Auto check asked
+    });
     it('a button source may be a target too', () => {
       expect(probs(control({}, { sources: [{ button: 'l' }] }))).toEqual([]);
     });

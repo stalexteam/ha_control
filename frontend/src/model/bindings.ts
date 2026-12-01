@@ -94,16 +94,18 @@ export function setBinding(level: Level, deviceId: Id, role: BindingRole, entity
     delete rest[role];
     const next: Device = { ...d, bindings: rest };
     if (Object.keys(rest).length === 0) delete next.bindings;
-    // Controllable belongs to the switch: a switch bound later starts read-only.
-    if (role === 'control' && d.props.kind === 'equipment' && d.props.controllable) {
-      const { controllable: _drop, ...props } = d.props;
-      next.props = props;
-    }
-    return { ...level, devices: level.devices.map(x => (x === d ? next : x)) };
+    return { ...level, devices: level.devices.map(x => (x === d ? readOnly(next, role) : x)) };
   }
   if (cur === entityId) return level;
   const next: Device = { ...d, bindings: { ...d.bindings, [role]: entityId } };
-  return { ...level, devices: level.devices.map(x => (x === d ? next : x)) };
+  return { ...level, devices: level.devices.map(x => (x === d ? readOnly(next, role) : x)) };
+}
+
+/** Controllable belongs to the switch: cleared or replaced with another, the equipment is read-only until set again. */
+function readOnly(d: Device, role: BindingRole): Device {
+  if (role !== 'control' || d.props.kind !== 'equipment' || !d.props.controllable) return d;
+  const { controllable: _drop, ...props } = d.props;
+  return { ...d, props };
 }
 
 /** A device whose roles are all optional (equipment) is bound with nothing bound: a dummy needs nothing. */

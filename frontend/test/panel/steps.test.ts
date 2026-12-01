@@ -53,6 +53,20 @@ describe('renderSteps', () => {
     expect(s.onRename).toHaveBeenCalledWith('Flat');
   });
 
+  it('the plan name is trimmed; a blank name reverts to the old one; the same name renames nothing', () => {
+    const s = draw('plan', level(0, 0, 0));
+    const name = s.q<HTMLInputElement>('.title input.plan-name')!;
+    const type = (v: string) => { name.value = v; name.dispatchEvent(new Event('change')); };
+    type('   ');
+    expect(name.value).toBe('Home');
+    type(' Home ');
+    expect(name.value).toBe('Home');
+    expect(s.onRename).not.toHaveBeenCalled();
+    type('  Flat ');
+    expect(s.onRename).toHaveBeenCalledWith('Flat');
+    expect(s.onRename).toHaveBeenCalledTimes(1);
+  });
+
   it('cell statuses read "15 walls, 6 zones", "3 devices", "1 of 3 bound", "1 block", "0 rules"; no Zones step', () => {
     const s = draw('plan', level(15, 6, 3), ['d1']);
     expect(s.text('[data-mode="plan"] .state')).toBe('15 walls, 6 zones');

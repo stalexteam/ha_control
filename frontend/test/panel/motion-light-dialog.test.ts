@@ -389,6 +389,19 @@ describe('Light motion control blocker', () => {
     expect('blocker' in el.rules[0].motionLight!).toBe(false);
   });
 
+  it('choosing the blocker device as the light drops the blocker in the same change', async () => {
+    const el = await open([], addSleep);
+    await selectZone(el, 'r0');
+    await pickAutomation(el, 'motionLight');
+    await set(el, '[data-field="motionlight-blocker"]', 'd-sleep', 'change');
+    expect(options(el, 'motionlight-light')).toContain('d-sleep');
+    await set(el, '[data-field="motionlight-light"]', 'd-sleep', 'change');
+    expect(motion(el).light).toBe('d-sleep');
+    expect('blocker' in motion(el)).toBe(false);
+    expect(q<HTMLSelectElement>(el, '[data-field="motionlight-blocker"]').value).toBe('');
+    expect(el.shadowRoot!.querySelector('.rule-backdrop [data-field="motionlight-blocker-is"]')).toBeNull();
+  });
+
   it('a saved rule shows its blocker; the diagram says blocked by Sleep while blocked and the state otherwise', async () => {
     let el = await open(undefined, undefined, 'motionlight-sleep');
     await edit(el);
@@ -495,6 +508,19 @@ describe('Light motion control blocker', () => {
         await edit(el);
         expect(flow(el)).toContain(text);
       }
+    });
+
+    it('the presence hold countdown alone runs the 1 s ticker', async () => {
+      const base = SCENES.motionlight.rulesFrame!['rule-ml'];
+      const frame = { ...SCENES.motionlight.rulesFrame, 'rule-ml': { ...base, pending: undefined, motionLight: { ...base.motionLight!, offAt: undefined, minUntil: undefined, autoAt: undefined, present: true, holdUntil: Date.now() + 1_620_500 } } } as never;
+      const plan: Plan = structuredClone(SCENES.motionlight.plans[0]);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ plans: { [plan.id]: plan } }));
+      const el = await mount(createMockHass({ rulesFrame: frame }));
+      el.setMode('automation');
+      await vi.waitFor(() => expect(el.rulesFeed.ready).toBe(true));
+      await edit(el);
+      expect(flow(el)).toContain('held: nobody left (ends in 27:');
+      expect(el.tickerOn).toBe(true);
     });
   });
 });

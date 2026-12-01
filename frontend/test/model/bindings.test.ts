@@ -42,6 +42,16 @@ describe('setBinding', () => {
     const other = setBinding(setBinding(operable, id, 'power', 'sensor.p'), id, 'power', null);
     expect(other.devices[0].props).toMatchObject({ controllable: true });
   });
+  it('replacing an equipment control with another switch drops controllable too; the same switch keeps it', () => {
+    const { level, id } = withDevice('equipment');
+    const bound = setBinding(level, id, 'control', 'switch.a');
+    const operable = { ...bound, devices: bound.devices.map(d => (d.id === id
+      ? { ...d, props: { ...d.props, controllable: true } as DeviceProps } : d)) };
+    const replaced = setBinding(operable, id, 'control', 'switch.b');
+    expect(replaced.devices[0].bindings).toEqual({ control: 'switch.b' });
+    expect('controllable' in replaced.devices[0].props).toBe(false);
+    expect(setBinding(operable, id, 'control', 'switch.a')).toBe(operable);
+  });
   it('role invalid for kind -> same level', () => {
     const { level, id } = withDevice('socket');
     expect(setBinding(level, id, 'motion', 'binary_sensor.m')).toBe(level);

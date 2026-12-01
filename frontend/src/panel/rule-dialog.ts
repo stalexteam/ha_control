@@ -282,7 +282,7 @@ function params(o: RuleDialogOpts, field: string, s: RuleSource, set: (s: RuleSo
               const { unknownDark: _drop, ...rest } = s;
               set((e.target as HTMLInputElement).checked ? { ...rest, unknownDark: true } : rest);
             }} /> ${t('rules.light.unknownDark')}</label>
-        ${unit !== undefined && unit !== 'lx' ? html`<p class="rwarn" data-warn="light-unit">${t('rules.light.unit').replace('{unit}', unit)}</p>` : nothing}
+        ${unit !== undefined && unit !== 'lx' ? html`<p class="rwarn" data-warn="light-unit">${t('rules.light.unit').replace('{unit}', () => unit)}</p>` : nothing}
       </div>`;
   }
   if ('time' in s) {

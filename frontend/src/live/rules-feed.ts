@@ -19,7 +19,8 @@ export interface VentSensorTrace { t: number | null; rh: number | null; ah: numb
 
 /**
  * A boiler rule's state: `grid` and `boilerW` in W (null = no data; `grid` also null without a power limit),
- * `headroom` = grid + nominal - boiler (unknown boiler = 0), the value compared with the limit (null without grid data
+ * `headroom` = grid + nominal - boiler (the boiler counts 0 while the relay is known off, whatever its meter says, and
+ * while its meter has no data), the value compared with the limit (null without grid data
  * or limit), `phase` null in manual, `until` = epoch ms of the next self-check (waiting, or the heating grace),
  * `settling` = epoch ms when the power limit is judged at the latest, present while the meters settle after a switch.
  */

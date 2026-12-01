@@ -19,6 +19,8 @@ const MAX_IDS = 200;
 export class ReadingsFeed {
   /** The latest good answer by entity id; null before the first one. */
   stats: Record<string, ReadingStats> | null = null;
+  /** Server time minus browser time at the latest good answer (0 without the server's `now`): add it to `Date.now()` to count ages on the server clock. */
+  offset = 0;
   private json = '';
   private ids: string[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -51,6 +53,7 @@ export class ReadingsFeed {
     this.json = '';
     this.ids = [];
     this.stats = null;
+    this.offset = 0;
   }
 
   private async ask(run: number): Promise<void> {
@@ -58,11 +61,13 @@ export class ReadingsFeed {
     if (!conn) return;
     const seq = ++this.asked;
     try {
-      const readings = await fetchReadings(conn, this.ids);
+      const answer = await fetchReadings(conn, this.ids);
+      const readings = answer?.readings;
       // a later answer already applied: this one is older
       if (run !== this.run || seq < this.applied || !readings || typeof readings !== 'object') return;
       this.applied = seq;
       this.stats = readings;
+      this.offset = typeof answer.now === 'number' && Number.isFinite(answer.now) ? answer.now - Date.now() : 0;
       this.host.requestUpdate();
     } catch {
       // an old server or a failed call: the hint keeps what it has

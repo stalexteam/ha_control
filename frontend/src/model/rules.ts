@@ -46,6 +46,9 @@ export function controlEvents(r: Rule): string[] {
   return r.motionLight ? ['auto', 'manual'] : r.boiler ? ['auto', 'manual', 'done'] : [];
 }
 
+/** The events offered as NEW load control sources: none of a boiler rule without a button (always auto, it never gives one); a stored source stays valid by `controlEvents`. */
+export const offeredEvents = (r: Rule): string[] => (r.boiler && r.boiler.button === undefined ? [] : controlEvents(r));
+
 /** "<rule name>: entered auto" / "entered manual" / "heating done". */
 export const eventSourceLabel = (ruleName: string, what: string): string => `${ruleName}: ${t(`control.event.${what}`)}`;
 
@@ -119,7 +122,7 @@ export function ruleCycle(rules: Rule[], candidate: Rule): Id[] | null {
   return null;
 }
 
-export type RuleProblem = 'name' | 'inputs' | 'device-missing' | 'rule-missing' | 'cycle' | 'delay' | 'action' | 'light' | 'daylight' | 'time' | 'held' | 'vent' | 'boiler' | 'boiler-auto' | 'leak' | 'timed' | 'outside' | 'beurer' | 'control' | 'motionLight' | 'virtual-read' | 'announce';
+export type RuleProblem = 'name' | 'inputs' | 'device-missing' | 'rule-missing' | 'cycle' | 'delay' | 'action' | 'light' | 'daylight' | 'time' | 'held' | 'vent' | 'boiler' | 'boiler-auto' | 'control-auto' | 'leak' | 'timed' | 'outside' | 'beurer' | 'control' | 'motionLight' | 'virtual-read' | 'announce';
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const isNum = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
@@ -151,7 +154,8 @@ const delayOk = (n: unknown): boolean => Number.isInteger(n) && (n as number) >=
  * `boilerDeviceExists` (optional) tells whether an id is a boiler device (`isBoilerDevice`), `buttonExists` a
  * wall_switch or smart_button, `gridBlockExists` a Power grid block with a power entity (boiler rules); defaults: any
  * existing device, any existing device, no check. `buttonAutoOk` (optional) tells whether the boiler's button has an
- * Auto action ('boiler-auto' otherwise; not checked for a missing device or a rule without a button). `leakSensorExists` / `valveExists`
+ * Auto action ('boiler-auto' otherwise; not checked for a missing device or a rule without a button); a load control rule with a
+ * When auto list needs a button source with one ('control-auto'). `leakSensorExists` / `valveExists`
  * (optional) tell whether an id is a leak_sensor / valve device (leak rules); default = any existing device.
  * `timedButtonExists` / `timedDeviceExists` (optional) tell whether an id is a button container / a device taking 'on'
  * (timed rules); default = any existing device. `outsideLightExists` (optional) tells whether an id is a device taking
@@ -227,6 +231,8 @@ export function ruleProblems(
   if (isVirtual && readsWhatItSwitches(r, isVirtual)) out.push('virtual-read');
   if ([...r.onTrue, ...r.onFalse, ...ctlTargets].some(a => typeof a === 'object' && a !== null && isAnnounce(a.do) && announceBad(a))) out.push('announce');
   if (r.boiler?.button && buttonAutoOk && !out.includes('device-missing') && !buttonAutoOk(r.boiler.button)) out.push('boiler-auto');
+  // Only a smart button gives `auto`: a When auto list without one never runs.
+  if (ctl && Array.isArray(ctl.auto) && ctl.auto.length > 0 && buttonAutoOk && !ctlButtons.some(buttonAutoOk)) out.push('control-auto');
   if (actionsOf && [...r.onTrue, ...r.onFalse].some(a => { const ok = actionsOf(a.device); return ok !== undefined && !ok.includes(a.do); })) out.push('action');
   if (ctl && ctlTargets.some(a => !CONTROL_DOS.includes(a.do) || (actionsOf && !controlDoOk(a.do, actionsOf(a.device))))) out.push('action');
   return out;

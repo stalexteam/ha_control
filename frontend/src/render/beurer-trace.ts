@@ -75,7 +75,7 @@ export function renderBeurerTrace(o: BeurerTraceOpts): TemplateResult {
   const last = tr?.last;
   const lines = [
     o.deviceName(cfg.heater),
-    bt ? t('timed.flow.state').replace('{s}', bt.heater ?? word(null)) : t('outside.flow.onOff'),
+    bt ? t('timed.flow.state').replace('{s}', () => bt.heater ?? word(null)) : t('outside.flow.onOff'),
     ...(last ? [lastLine(last)] : []),
   ];
   add('beurer-heater', bt ? tone(bt.heater === null ? null : bt.heater === 'on') : '', lines, last?.error,

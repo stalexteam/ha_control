@@ -80,7 +80,7 @@ export function renderControlFlow(o: ControlFlowOpts): TemplateResult {
   const eventLines = [
     t('control.flow.event'),
     // An event of a purpose-built rule is worded by that rule's event ("... heating done"), any other by the action list it ran.
-    ev ? t('control.flow.eventLine').replace('{source}', ev.source).replace('{what}', ev.origin ? t(`control.event.${ev.origin.what}`) : t(`control.do.${ev.what}`)).replace('{at}', clock(ev.at)) : t('control.flow.noEvent'),
+    ev ? t('control.flow.eventLine').replace('{source}', () => ev.source).replace('{what}', ev.origin ? t(`control.event.${ev.origin.what}`) : t(`control.do.${ev.what}`)).replace('{at}', clock(ev.at)) : t('control.flow.noEvent'),
     ...(ev?.dropped ? [t('control.flow.dropped')] : []),
   ];
   const stateOf = (id: Id): 'on' | 'off' | 'open' | 'closed' | null | undefined => ct?.devices.find(d => d.id === id)?.state;
@@ -92,7 +92,7 @@ export function renderControlFlow(o: ControlFlowOpts): TemplateResult {
     const st = stateOf(a.device), l = lastHere(list, a);
     // An announcement shows what it says (it has no state to show); a switch shows its state.
     const doLine = isAnnounce(a.do) ? `${t(`control.do.${a.do}`)}: ${(a.do === 'play' ? a.media : a.text) ?? ''}` : t(`control.do.${a.do}`);
-    const now = ct && !isAnnounce(a.do) ? [t('control.flow.now').replace('{s}', st ?? t('control.flow.noData'))] : [];
+    const now = ct && !isAnnounce(a.do) ? [t('control.flow.now').replace('{s}', () => st ?? t('control.flow.noData'))] : [];
     const lines = [o.nameOf(a.device), doLine, ...now, ...(l ? [lastLine(l)] : [])];
     const h = blockH(lines.length + (l?.error ? 1 : 0));
     return { svg: block({ x, y, w: CW, h, field: `${list}:${k}`, cls: ct ? tone(st == null ? null : st === 'on' || st === 'open') : '', lines, err: l?.error }), h };

@@ -97,6 +97,14 @@ describe('boiler diagram', () => {
     expect(cls(host, 'boiler-relay')).toContain('off');
   });
 
+  it('with the relay known off the formula counts the boiler draw 0, as the engine, whatever its (stale) meter says', () => {
+    const { host } = draw({ trace: live({ phase: 'waiting', relay: 'off', boilerW: 1442, headroom: 1946 }) });
+    expect(text(host, 'boiler-limit')).toBe('Headroom: ok | grid + 1400 - 0 (relay off) = 1946 / 3000 W');
+    expect(text(host, 'boiler-nominal')).toMatch(/^Boiler power: 1442 W/);
+    const relayOn = draw({ trace: live({ boilerW: 1442, headroom: 504 }) }).host;
+    expect(text(relayOn, 'boiler-limit')).toBe('Headroom: ok | grid + 1400 - boiler = 504 / 3000 W');
+  });
+
   it('the limit itself is still ok', () => {
     const { host } = draw({ trace: live({ headroom: 3000 }) });
     expect(text(host, 'boiler-limit')).toMatch(/^Headroom: ok/);

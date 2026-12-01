@@ -76,7 +76,7 @@ const intentName = (i: ContainerIntent, kind: string): string => {
 function stateLine(s: ContainerState): string {
   if (s.status === 'error') {
     return s.reason === 'unavailable'
-      ? t('output.errorUnavailable').replace('{entities}', (s.entities ?? []).join(', '))
+      ? t('output.errorUnavailable').replace('{entities}', () => (s.entities ?? []).join(', '))
       : t('output.errorNotConfigured');
   }
   if (!s.last) return t('output.none');
@@ -137,7 +137,7 @@ function notes(o: BindingPropsOpts, d: Device, role: BindingRole, eid: string): 
     ${p === 'missing' ? html`<p class="warn" data-note="missing">${t('binding.missing')}</p>` : nothing}
     ${p === 'unavailable' ? html`<p class="note" data-note="unavailable">${t('binding.unavailable')}</p>` : nothing}
     ${others.length ? html`<p class="note" data-note="also">${t('binding.alsoBound')
-      .replace('{names}', others.map(x => x.name).join(', '))}</p>` : nothing}`;
+      .replace('{names}', () => others.map(x => x.name).join(', '))}</p>` : nothing}`;
 }
 
 /**

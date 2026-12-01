@@ -114,6 +114,38 @@ describe('select tool', () => {
     expect(ctx.commits).toHaveLength(0);
   });
 
+  it('a click with 1 px jitter on a wall, its end or an opening selects it and commits nothing', () => {
+    const b = box();
+    const { level } = addOpening(b, b.walls[0].id, 'door', 2000);
+    const c = Object.assign(fakeContext(level), { grid: () => null }); // 0.5 px/mm: 1 px = 2 mm
+    const t = createSelectTool(c);
+    const jitter = (x: number, y: number) => { t.down(ev(x, y)); t.move(ev(x + 2, y)); t.up(ev(x + 2, y)); };
+    jitter(500, 0);
+    expect(c.selection()).toMatchObject({ kind: 'wall' });
+    jitter(3000, 0);
+    expect(c.selection()).toMatchObject({ kind: 'node' });
+    jitter(2000, 0);
+    expect(c.selection()).toMatchObject({ kind: 'opening' });
+    expect(c.commits).toHaveLength(0);
+  });
+
+  it('a drag away and back to the press point moves nothing', () => {
+    const c = Object.assign(fakeContext(box()), { grid: () => null });
+    const t = createSelectTool(c);
+    t.down(ev(1500, 0)); t.move(ev(1500, 600)); t.move(ev(1500, 0)); t.up(ev(1500, 0));
+    expect(c.commits).toHaveLength(0);
+  });
+
+  it('alt-click on an end of the selected wall without a drag keeps the wall selected', () => {
+    const ctx = fakeContext(box());
+    const t = createSelectTool(ctx);
+    click(t, 1500, 0);
+    const wall = ctx.selection();
+    t.down(ev(3000, 0, { alt: true })); t.up(ev(3000, 0, { alt: true }));
+    expect(ctx.commits).toHaveLength(0);
+    expect(ctx.selection()).toEqual(wall);
+  });
+
   const withFree = () => {
     const r = addWallSegment(box(), { kind: 'free', pt: { x: 6000, y: 2000 } }, { kind: 'free', pt: { x: 7000, y: 2000 } }, props);
     return { level: r.level, wall: r.level.walls.find(w => w.id === r.wallId)! };

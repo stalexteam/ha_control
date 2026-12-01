@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi } from 'vitest';
 import { render } from 'lit';
-import { renderRuleTrace, WIDTH, FLOW_MAX_SCALE, gateValue, fieldOf, type FocusTarget, type RuleTraceOpts } from '../../src/render/rule-trace';
+import { renderRuleTrace, WIDTH, FLOW_MAX_SCALE, gateValue, fieldOf, durationText, type FocusTarget, type RuleTraceOpts } from '../../src/render/rule-trace';
 import { countdown } from '../../src/render/flow-block';
 import type { Rule } from '../../src/model/types';
 import type { RuleTrace } from '../../src/live/rules-feed';
@@ -345,5 +345,14 @@ describe('rule flowchart', () => {
       expect(onFocus.mock.calls[0][0]).toBe('gate-input');
       expect(fieldOf('gate-input')).toBe('gate-input');
     });
+  });
+});
+
+describe('durationText', () => {
+  it('shows the exact duration in the biggest units; whole values unchanged', () => {
+    for (const [sec, text] of [
+      [45, '45 s'], [60, '1 min'], [90, '1 min 30 s'], [1800, '30 min'], [3599, '59 min 59 s'],
+      [3600, '1 h'], [5400, '1 h 30 min'], [3630, '1 h 30 s'], [7199, '1 h 59 min 59 s'], [0, '0 s'],
+    ] as const) expect(durationText(sec)).toBe(text);
   });
 });

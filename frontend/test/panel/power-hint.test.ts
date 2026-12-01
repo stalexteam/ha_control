@@ -23,8 +23,11 @@ const schema: PowerSchema = {
   wires: [],
 };
 
-/** A hass whose `plan_studio/readings/get` is answered by `answer` (null = unknown command); every ask is recorded. */
-function hassWithReadings(answer: (() => Record<string, unknown>) | null): { hass: HassLike; asks: string[][] } {
+/**
+ * A hass whose `plan_studio/readings/get` is answered by `answer` (null = unknown command), with the server time
+ * `serverNow()` when given (absent: an older server); every ask is recorded.
+ */
+function hassWithReadings(answer: (() => Record<string, unknown>) | null, serverNow?: () => number): { hass: HassLike; asks: string[][] } {
   const base = createMockHass();
   const asks: string[][] = [];
   const hass: HassLike = {
@@ -35,7 +38,7 @@ function hassWithReadings(answer: (() => Record<string, unknown>) | null): { has
         if (msg.type !== 'plan_studio/readings/get') return base.connection.sendMessagePromise<T>(msg);
         asks.push(msg.entity_ids as string[]);
         if (!answer) throw { code: 'unknown_command', message: 'Unknown command' };
-        return { readings: answer() } as T;
+        return { readings: answer(), ...(serverNow ? { now: serverNow() } : {}) } as T;
       },
     },
   };
@@ -82,6 +85,19 @@ describe('Power step hover hint', () => {
       'Voltage  — · no reports yet',
     ]);
     // the seconds keep counting between answers
+    await dwell(el, 1000);
+    expect(lines(el)[0]).toBe('Power  — · every ~5 s · last 4 s ago · next in ~1 s');
+  });
+
+  it('ages count on the server clock (its `now`, advanced by the browser time since the answer), not the browser clock', async () => {
+    const SKEW = 60_000; // the server clock runs a minute ahead of the browser
+    const server = () => Date.now() + SKEW;
+    const { hass } = hassWithReadings(() => ({ 'sensor.m_power': { last: server() - 3000, period: 5000, count: 7 } }), server);
+    const el = await mountPower(hass);
+    vi.useFakeTimers();
+    hover(el, 'm');
+    await dwell(el);
+    expect(lines(el)[0]).toBe('Power  — · every ~5 s · last 3 s ago · next in ~2 s');
     await dwell(el, 1000);
     expect(lines(el)[0]).toBe('Power  — · every ~5 s · last 4 s ago · next in ~1 s');
   });

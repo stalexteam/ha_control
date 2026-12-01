@@ -63,7 +63,7 @@ export function renderVentTrace(o: VentTraceOpts): TemplateResult {
   const aLines = sensorLines(nameA, t('vent.sensor'), vt?.a);
   const bLines = sensorLines(nameB, t('vent.than'), vt?.b);
   const sH = blockH(Math.max(aLines.length, bLines.length));
-  const vs = t('vent.flow.vs').replace('{a}', nameA).replace('{b}', nameB);
+  const vs = t('vent.flow.vs').replace('{a}', () => nameA).replace('{b}', () => nameB);
   // The percent (or "no data") stays whole: long names are clipped before it.
   const pct = vt ? `: ${vt.pct === null ? word(null) : signed(vt.pct)}` : input ? `: ${input.detail}` : '';
   const cmp = vt ? `${clip(vs, chars1(MW) - pct.length)}${pct}` : `${vs}${pct}`;

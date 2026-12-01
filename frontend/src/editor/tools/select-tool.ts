@@ -3,10 +3,10 @@ import { detachWallEnd, finalize, mergeNodes, moveNode, moveWall } from '../../m
 import { moveOpening } from '../../model/openings';
 import { snap, type SnapResult } from '../../geometry/snap';
 import { nodePos, wallFrame, wallLocal } from '../../geometry/walls';
-import { sub } from '../../geometry/vec';
+import { dist, sub } from '../../geometry/vec';
 import { hitTest, wallAt } from '../hit';
 import { createZoneEditor } from './zone-edit';
-import type { Preview, Selection, Tool, ToolContext, ToolEvent } from './types';
+import { DRAG_PX, type Preview, type Selection, type Tool, type ToolContext, type ToolEvent } from './types';
 
 type Drag =
   | { kind: 'node'; nodeId: Id; origin: Pt }
@@ -27,9 +27,10 @@ export function createSelectTool(ctx: ToolContext): Tool {
   let moved = false;
   let downPt: Pt = { x: 0, y: 0 };
   let original: Level | null = null; // level before the gesture; commit only when working differs
+  let detachedFrom: Selection | null = null; // the selection before an Alt detach: back when nothing is committed
 
   const setSel = (s: Selection | null) => { ctx.select(s); };
-  const reset = () => { drag = null; start = null; working = null; original = null; moved = false; };
+  const reset = () => { drag = null; start = null; working = null; original = null; moved = false; detachedFrom = null; };
   const zones = createZoneEditor(ctx, setSel);
 
   /** Free (unsnapped) points are kept on whole millimetres. */
@@ -41,8 +42,10 @@ export function createSelectTool(ctx: ToolContext): Tool {
   function update(e: ToolEvent): void {
     const d = drag;
     if (!d || !start) return;
-    if (e.pt.x === downPt.x && e.pt.y === downPt.y) return; // a click without movement edits nothing
+    // Pointer jitter is a click, not a drag.
+    if (!moved && dist(e.pt, downPt) <= DRAG_PX / ctx.scale()) return;
     moved = true;
+    if (e.pt.x === downPt.x && e.pt.y === downPt.y) { working = original; return; } // back at the press point: nothing moved
     if (d.kind === 'node') {
       const s = snap(start, e.pt, {
         tolMm: ctx.tolMm(), grid: ctx.grid(), from: d.origin, ortho: e.shift, excludeNodeIds: [d.nodeId],
@@ -115,6 +118,7 @@ export function createSelectTool(ctx: ToolContext): Tool {
           const res = detachWallEnd(level, wall.id, wall.a === hit.id ? 'a' : 'b');
           start = working = res.level;
           nodeId = res.nodeId;
+          detachedFrom = prev;
           setSel({ kind: 'node', id: nodeId });
         }
         drag = { kind: 'node', nodeId, origin: nodePos(start, nodeId) };
@@ -132,8 +136,10 @@ export function createSelectTool(ctx: ToolContext): Tool {
       const wasMoved = moved;
       const next = working;
       const orig = original;
+      const before = detachedFrom;
       reset();
       if (wasMoved && next && orig && next !== orig) ctx.commit(next);
+      else if (before) setSel(before); // the detached node was never committed
     },
     dblclick(e: ToolEvent) { zones.dblclick(e); },
     key(key) {

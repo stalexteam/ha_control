@@ -67,15 +67,20 @@ function settled(raw: string, valve: boolean): string | undefined {
   return undefined;
 }
 
-/** New baseline value of one watch and the event text, if any. A watch without a baseline only sets it. */
-function read(w: Watch, s: St, prev: Seen | undefined): { value?: string; text?: string } {
+/**
+ * New baseline value of one watch and the event text, if any. A watch without a baseline only sets it; `drop` clears
+ * the baseline.
+ */
+function read(w: Watch, s: St, prev: Seen | undefined): { value?: string; text?: string; drop?: true } {
   if (w.settled) {
     const v = settled(s.state, w.valve);
     if (v === undefined) return {};
     return { value: v, text: prev && prev.last !== v ? v : undefined };
   }
+  // The integration takes no value right after `unavailable` as a press: the outage drops the baseline.
+  if (s.state === 'unavailable') return { drop: true };
   if (w.entity.startsWith('event.')) {
-    // The state is the time of the last event. Unknown / unavailable (HA restart, reconnect) keep the baseline.
+    // The state is the time of the last event. Unknown (HA restart, reconnect) keeps the baseline.
     if (NO_VALUE.has(s.state)) return {};
     const et = s.attributes?.event_type;
     const ok = prev && prev.last !== s.state && typeof et === 'string' && et !== '';
@@ -141,14 +146,15 @@ export class DeviceEventTracker {
       const s = stateOf(states, w.entity);
       if (!s) continue;
       const key = prefix + w.entity;
-      const { value, text } = read(w, s, this.seen.get(key));
+      const { value, text, drop } = read(w, s, this.seen.get(key));
+      if (drop) this.seen.delete(key);
       if (value !== undefined) this.seen.set(key, { last: value });
       if (!text) continue;
       if (d.props.kind !== 'smart_button') { this.events.set(d.id, { text, at: now, tone: 'event' }); continue; }
       // A press: shown here when this device's trigger takes it, nowhere else when another button's does, else as "no trigger".
       if (buttonTriggers(d).some(x => x.entity === w.entity && x.value === text)) this.events.set(d.id, { text, at: now, tone: 'event' });
       else if (!level.devices.some(o => o !== d && buttonTriggers(o).some(x => x.entity === w.entity && x.value === text))) {
-        this.events.set(d.id, { text: t('live.noTrigger').replace('{action}', text), at: now, tone: 'unmatched' });
+        this.events.set(d.id, { text: t('live.noTrigger').replace('{action}', () => text), at: now, tone: 'unmatched' });
       }
     }
   }

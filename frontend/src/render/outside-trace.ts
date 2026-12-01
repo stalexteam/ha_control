@@ -51,12 +51,12 @@ function daylightLines(o: OutsideTrace, noDataNight: boolean, now: number): stri
  */
 export function lastLine(l: RuleLast): string {
   const at = clock(l.at);
-  if (keptOn(l)) return t('timed.flow.kept').replace('{reason}', l.reason).replace('{at}', at);
+  if (keptOn(l)) return t('timed.flow.kept').replace('{reason}', () => l.reason).replace('{at}', at);
   if (switchedElsewhere(l)) {
-    return t('outside.flow.elsewhere').replace('{s}', l.action).replace('{at}', at).replace('{why}', l.reason.replace(/^switched elsewhere:?\s*/, ''));
+    return t('outside.flow.elsewhere').replace('{s}', l.action).replace('{at}', at).replace('{why}', () => l.reason.replace(/^switched elsewhere:?\s*/, ''));
   }
-  if (l.sent === false) return t('timed.flow.already').replace('{reason}', l.reason).replace('{s}', l.action).replace('{at}', at);
-  return t('timed.flow.last').replace('{did}', t(`rules.did.${l.action}`)).replace('{at}', at).replace('{reason}', l.reason.split(':')[0]);
+  if (l.sent === false) return t('timed.flow.already').replace('{reason}', () => l.reason).replace('{s}', l.action).replace('{at}', at);
+  return t('timed.flow.last').replace('{did}', t(`rules.did.${l.action}`)).replace('{at}', at).replace('{reason}', () => l.reason.split(':')[0]);
 }
 
 interface Blk { x: number; y: number; w: number; h: number; field: string; cls: string; lines: string[]; err?: string; tip?: string }
@@ -135,7 +135,7 @@ export function renderOutsideTrace(o: OutsideTraceOpts): TemplateResult {
   const last = tr?.last;
   const lightLines = [
     o.deviceName(cfg.light),
-    ot ? t('timed.flow.state').replace('{s}', ot.light ?? word(null)) : t('outside.flow.onOff'),
+    ot ? t('timed.flow.state').replace('{s}', () => ot.light ?? word(null)) : t('outside.flow.onOff'),
     ...(last ? [lastLine(last)] : []),
   ];
   add({

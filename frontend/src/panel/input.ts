@@ -23,6 +23,12 @@ function inField(e: KeyboardEvent): boolean {
   return !!el && ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName);
 }
 
+/** A focused control of the panel chrome (a button, a link, a combo box): Space activates it, never the canvas. */
+function onControl(e: KeyboardEvent): boolean {
+  const el = e.composedPath()[0] as HTMLElement | undefined;
+  return !!el && (['BUTTON', 'A'].includes(el.tagName) || ['button', 'menuitem', 'combobox'].includes(el.getAttribute?.('role') ?? ''));
+}
+
 /** Canvas pointer handling (tool gestures, pan, zoom) and panel keyboard routing. */
 export class EditorInput {
   private panFrom: { x: number; y: number } | null = null;
@@ -104,15 +110,23 @@ export class EditorInput {
 
   readonly keyDown = (e: KeyboardEvent) => {
     if (this.h.automationsMenu !== null && e.key === 'Escape') { e.preventDefault(); this.h.closeAutomationsMenu(); return; }
+    const ctrl = e.ctrlKey || e.metaKey;
+    // Shortcuts use the physical key (e.code) so they work with any keyboard layout
+    // (with a non-Latin layout e.key is a different letter).
+    const k = e.code === 'KeyZ' ? 'z' : e.code === 'KeyY' ? 'y' : e.code === 'KeyS' ? 's' : e.key.toLowerCase();
+    if (ctrl && k === 's') {
+      e.preventDefault(); // never the browser's Save dialog
+      if (this.h.dialog !== null || !this.h.history || this.h.switching) return; // a dialog open: nothing is saved
+      if (inField(e)) (e.composedPath()[0] as HTMLElement).blur(); // its `change` commits the typed value first
+      void this.h.doSave();
+      return;
+    }
     if (this.h.dialog !== null) {
       if (e.key === 'Escape') { e.preventDefault(); this.h.dialog = null; } // closes without deciding: a restore prompt leaves its banner
       return;
     }
     if (inField(e) || !this.h.history || this.h.switching) return; // nothing acts while another plan is on its way
-    const ctrl = e.ctrlKey || e.metaKey;
-    // Shortcuts use the physical key (e.code) so they work with any keyboard layout
-    // (with a non-Latin layout e.key is a different letter).
-    const k = e.code === 'KeyZ' ? 'z' : e.code === 'KeyY' ? 'y' : e.code === 'KeyS' ? 's' : e.key.toLowerCase();
+    if (e.key === ' ' && onControl(e)) return;
     if (ctrl && (k === 'z' || k === 'y')) {
       e.preventDefault();
       // A tool may take Ctrl+Z for itself (a draft vertex goes) before it reaches the plan's undo.
@@ -120,7 +134,6 @@ export class EditorInput {
       if (k === 'z' && !e.shiftKey) this.h.undo(); else this.h.redo();
       return;
     }
-    if (ctrl && k === 's') { e.preventDefault(); void this.h.doSave(); return; }
     if (e.key === ' ') {
       // Deferred to keyup so a Space held for panning never lands in the tool's length buffer.
       e.preventDefault();

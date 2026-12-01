@@ -98,8 +98,8 @@ export function renderMotionLightTrace(o: MotionLightTraceOpts): TemplateResult 
     const now = ml?.blocker ? ml.blocker.state ?? t('motionLight.flow.noData') : undefined;
     items.push({
       field: 'motionlight-blocker', cls: ml ? tone(!blocked) : '',
-      lines: blocked ? [t('motionLight.flow.blocked').replace('{name}', name)]
-        : [t('motionLight.blocker'), `${name} ${is}`, ...(now !== undefined ? [t('motionLight.flow.blockerNow').replace('{s}', now)] : [])],
+      lines: blocked ? [t('motionLight.flow.blocked').replace('{name}', () => name)]
+        : [t('motionLight.blocker'), `${name} ${is}`, ...(now !== undefined ? [t('motionLight.flow.blockerNow').replace('{s}', () => now)] : [])],
     });
   }
 
@@ -160,7 +160,7 @@ export function renderMotionLightTrace(o: MotionLightTraceOpts): TemplateResult 
   const last = tr?.last;
   const lightLines = [
     o.deviceName(cfg.light),
-    ml ? t('timed.flow.state').replace('{s}', ml.light ?? word(null)) : t('outside.flow.onOff'),
+    ml ? t('timed.flow.state').replace('{s}', () => ml.light ?? word(null)) : t('outside.flow.onOff'),
     ...(last ? [motionLast(last)] : []),
   ];
   add({

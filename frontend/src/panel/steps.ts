@@ -53,6 +53,13 @@ export function stepState(mode: EditorMode, level: Level, status: (d: Device) =>
 
 const target = (key: string, m: EditorMode): string => t(key).replace('{step}', t(`mode.${m}`));
 
+/** A plan always has a name: the typed one trimmed, the old one back when it is blank; the same name renames nothing. */
+function rename(f: HTMLInputElement, o: StepsOpts): void {
+  const name = f.value.trim();
+  f.value = name || o.planName;
+  if (name && name !== o.planName) o.onRename(name);
+}
+
 /**
  * Wizard header styled as a drawing title block: the title cell, one cell per step (number, name, live status;
  * any available step can be clicked) and Back / Next buttons that name their target. The last step has no Next.
@@ -65,7 +72,7 @@ export function renderSteps(o: StepsOpts): TemplateResult {
     <nav class="steps" aria-label=${t('steps.label')}>
       <div class="title">
         <input class="plan-name" .value=${fieldValue(o.planName)} aria-label=${t('plan.name')} title=${t('plan.name')}
-          @change=${(e: Event) => o.onRename((e.target as HTMLInputElement).value)} />
+          @change=${(e: Event) => rename(e.target as HTMLInputElement, o)} />
         <span class="app">${t('steps.app')}</span>
       </div>
       ${MODES.map((m, n) => {

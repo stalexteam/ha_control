@@ -46,14 +46,13 @@ const COMB_W = 200, SW = 330, SGAP = 40;
 export const MW = 460, ACT_GAP = 8, HEAD_H = 24;
 const XA = (WIDTH - SW * 2 - SGAP) / 2, XB = XA + SW + SGAP;
 
-/** "45 s", "30 min", "1 h", "1 h 30 min": a duration in whole seconds, the biggest exact units. */
+/** "45 s", "30 min", "1 min 30 s", "1 h", "1 h 30 min": a duration in whole seconds, exact, its non-zero units. */
 export function durationText(sec: number): string {
   if (!Number.isFinite(sec)) return '?';
   const s = Math.round(sec);
   if (s < 60) return `${s} ${t('rules.unit.s')}`;
-  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  if (h === 0) return `${m} ${t('rules.unit.min')}`;
-  return m === 0 ? `${h} ${t('rules.unit.h')}` : `${h} ${t('rules.unit.h')} ${m} ${t('rules.unit.min')}`;
+  const parts: [number, string][] = [[Math.floor(s / 3600), 'h'], [Math.floor((s % 3600) / 60), 'min'], [s % 60, 's']];
+  return parts.filter(([n]) => n > 0).map(([n, u]) => `${n} ${t(`rules.unit.${u}`)}`).join(' ');
 }
 
 /** The live countdown to `until` (at least 1 s while it runs), as the vent diagram's run-on. */

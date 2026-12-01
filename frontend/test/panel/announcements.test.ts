@@ -119,8 +119,9 @@ describe('speaker and phone in the panel', () => {
 });
 
 /** The announce scene: speaker with a voice, speaker without, a phone, a motion light rule and a boiler rule, "Auto sound". */
-async function openScene(): Promise<PlanStudioPanel> {
+async function openScene(mutate?: (p: Plan) => void): Promise<PlanStudioPanel> {
   const plan: Plan = structuredClone(SCENES.announce.plans[0]);
+  mutate?.(plan);
   localStorage.setItem(STORAGE_KEY, JSON.stringify({ plans: { [plan.id]: plan } }));
   const el = await mount(createMockHass({ rulesFrame: SCENES.announce.rulesFrame }));
   el.setMode('automation');
@@ -174,6 +175,22 @@ describe('Load control dialog: events and announcements', () => {
     ]);
     // never the condition rules or Load control rules
     expect(opts.some(([v]) => v.includes('rule-announce') || v.includes('rule-vent'))).toBe(false);
+  });
+
+  it('a boiler rule without a button (always auto) gives no events: none offered; a stored one still shows and saves', async () => {
+    const noButton = (p: Plan) => { delete p.rules!.find(r => r.id === 'rule-boiler')!.boiler!.button; };
+    const el = await openScene(noButton);
+    await newControl(el);
+    const offered = options(el, 'select[data-action="add-source"]');
+    expect(offered.some(v => v.startsWith('e:rule-boiler:'))).toBe(false);
+    expect(offered).toContain('e:rule-boiler-nl:auto');
+    el.ruleDraft = { ...el.ruleDraft!, rule: { ...el.ruleDraft!.rule, control: { ...control(el), sources: [{ event: { rule: 'rule-boiler', what: 'auto' } }] } } };
+    await el.updateComplete;
+    await choose(el, 'select[data-action="add-action-on"]', 'd-light');
+    const row = q(el, '[data-field="control-source-0"]');
+    expect(row.textContent).toContain('Cost effective boiler Utility: entered auto');
+    expect(row.classList.contains('bad')).toBe(false);
+    expect(q<HTMLButtonElement>(el, 'button[data-action="rule-ok"]').disabled).toBe(false);
   });
 
   it('picking an event adds {event: {rule, what}}; the row says what it gives (on), is not offered again and has no NOT', async () => {

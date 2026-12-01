@@ -33,11 +33,11 @@ export function clock(at: number): string {
  */
 export function lastText(l: RuleLast, motionLight = false): string {
   const mode = motionLight ? motionModeLast(l) : undefined;
-  if (mode) return t(`motionLight.row.${mode}`).replace('{target}', l.target).replace('{s}', l.action).replace('{at}', clock(l.at)).trim();
-  if (keptOn(l)) return t('rules.last.kept').replace('{target}', l.target).replace('{reason}', l.reason).replace('{at}', clock(l.at)).trim();
+  if (mode) return t(`motionLight.row.${mode}`).replace('{target}', () => l.target).replace('{s}', l.action).replace('{at}', clock(l.at)).trim();
+  if (keptOn(l)) return t('rules.last.kept').replace('{target}', () => l.target).replace('{reason}', () => l.reason).replace('{at}', clock(l.at)).trim();
   if (l.sent === false) {
     return t(switchedElsewhere(l) ? 'rules.last.elsewhere' : 'rules.last.already')
-      .replace('{target}', l.target).replace('{s}', l.action).replace('{at}', clock(l.at)).trim();
+      .replace('{target}', () => l.target).replace('{s}', l.action).replace('{at}', clock(l.at)).trim();
   }
   // An announcement: "Speaker: said 21:43" (the target is where it went).
   const base = isAnnounce(l.action) ? `${l.target}: ${t(`rules.did.${l.action}`)} ${clock(l.at)}`.trim() : `${t(`rules.did.${l.action}`)} ${l.target} ${clock(l.at)}`.trim();
@@ -46,7 +46,7 @@ export function lastText(l: RuleLast, motionLight = false): string {
 
 /** The last line of a purpose-built diagram's device block: "last: turned on 21:43" or "last: kept on by WC vent 21:52". */
 export function lastFlowLine(l: RuleLast): string {
-  if (keptOn(l)) return t('vent.flow.kept').replace('{reason}', l.reason).replace('{at}', clock(l.at));
+  if (keptOn(l)) return t('vent.flow.kept').replace('{reason}', () => l.reason).replace('{at}', clock(l.at));
   return t('vent.flow.last').replace('{did}', t(`rules.did.${l.action}`)).replace('{at}', clock(l.at));
 }
 

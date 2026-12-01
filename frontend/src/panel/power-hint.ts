@@ -121,11 +121,11 @@ export class PowerHint {
     this.feed.watch(ms.map(m => m.entity));
   }
 
-  /** The hint's text lines at `now`, or null while closed. */
+  /** The hint's text lines at browser time `now` (ages on the server clock when it told its time), or null while closed. */
   lines(now: number): string[] | null {
     if (this.openId === null) return null;
     const stats = this.feed.stats;
     const meters: HintMeter[] = this.meters(this.openId).map(m => ({ label: m.label, value: m.value, ...(stats?.[m.entity] ? { stats: stats[m.entity] } : {}) }));
-    return meters.length ? hintLines(meters, now) : null;
+    return meters.length ? hintLines(meters, now + this.feed.offset) : null;
   }
 }

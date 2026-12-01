@@ -87,7 +87,11 @@ export function renderMotionLightDialog(o: MotionLightDialogOpts): TemplateResul
     texts: problemTexts(o), onChange: o.onChange, onOk: o.onOk, onCancel: o.onCancel,
     form: html`
       <label class="rlabel">${t('motionLight.light')}</label>
-      ${pick('motionlight-light', c.light, o.lights, id => set({ ...c, light: id }))}
+      ${pick('motionlight-light', c.light, o.lights, id => {
+        // The light is never its own blocker (the blocker list leaves it out): that blocker goes in the same change.
+        const { blocker: _drop, ...rest } = c;
+        set(c.blocker?.device === id ? { ...rest, light: id } : { ...c, light: id });
+      })}
 
       <label class="rlabel">${t('motionLight.buttons')}</label>
       ${chips(o, 'motionlight-buttons', 'motionlight-button', c.buttons, o.buttons.filter(x => x.id !== c.light), t('motionLight.addButton'), ids => set({ ...c, buttons: ids, ...(ids.length === 0 ? { autoAfter: 0 } : {}) }))}

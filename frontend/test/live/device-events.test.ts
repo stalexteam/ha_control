@@ -40,6 +40,29 @@ describe('DeviceEventTracker', () => {
     for (const v of ['unknown', 'unavailable', '']) t.update(l, { 'sensor.a': st(v) }, 10);
     expect(t.event('d1', 10)).toBeNull();
   });
+  it('a value right after unavailable is no press (as the integration): no bubble; after unknown it is one', () => {
+    const t = new DeviceEventTracker();
+    const l = lvl(btn({ on: 'sensor.a' }));
+    t.update(l, { 'sensor.a': st('') }, 0);
+    t.update(l, { 'sensor.a': st('unavailable') }, 1000);
+    t.update(l, { 'sensor.a': st('single') }, 2000);
+    expect(t.event('d1', 2000)).toBeNull();
+    t.update(l, { 'sensor.a': st('') }, 3000);
+    t.update(l, { 'sensor.a': st('single') }, 4000);
+    expect(t.event('d1', 4000)?.text).toBe('single');
+    t.update(l, { 'sensor.a': st('unknown') }, 5000);
+    t.update(l, { 'sensor.a': st('single') }, 6000);
+    expect(t.event('d1', 6000)).toEqual({ text: 'single', at: 6000, tone: 'event' });
+    const ev = new DeviceEventTracker();
+    const le = lvl(btn({ on: 'event.b' }));
+    const e = (state: string) => ({ 'event.b': st(state, { attributes: { event_type: 'single' } }) });
+    ev.update(le, e('2026-11-16T10:00:00Z'), 0);
+    ev.update(le, e('unavailable'), 1000);
+    ev.update(le, e('2026-11-16T10:00:02Z'), 2000);
+    expect(ev.event('d1', 2000)).toBeNull();
+    ev.update(le, e('2026-11-16T10:00:03Z'), 3000);
+    expect(ev.event('d1', 3000)?.text).toBe('single');
+  });
   it('event entity shows event_type', () => {
     const t = new DeviceEventTracker();
     const l = lvl(btn({ off: 'event.b' }, undefined, 'double'));

@@ -58,7 +58,10 @@ describe('deviceLive', () => {
     const v = dev({ kind: 'valve', autoByDoubleToggle: false, windowSec: 3 }, { state: 'valve.v' });
     expect(deviceLive(v, { 'valve.v': st('open') })).toEqual({ look: 'on' });
     expect(deviceLive(v, { 'valve.v': st('closed') })).toEqual({ look: 'off' });
-    expect(deviceLive(v, { 'valve.v': st('opening') })).toEqual({ look: 'no-data' });
+    // A moving valve looks like the state it is moving to.
+    expect(deviceLive(v, { 'valve.v': st('opening') })).toEqual({ look: 'on' });
+    expect(deviceLive(v, { 'valve.v': st('closing') })).toEqual({ look: 'off' });
+    expect(deviceLive(v, { 'valve.v': st('unknown') })).toEqual({ look: 'no-data' });
     const b = dev({ kind: 'smart_button', separateOff: false, autoEnabled: false, on: {} as never, off: {} as never, auto: {} as never }, { on: 'sensor.a' });
     expect(deviceLive(b, { 'sensor.a': st('single') })).toEqual({ look: 'none' });
     expect(deviceLive(dev({ kind: 'climate_sensor' }, { temperature: 'sensor.t' }), { 'sensor.t': st('20') })).toEqual({ look: 'none' });

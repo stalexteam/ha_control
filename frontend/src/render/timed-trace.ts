@@ -34,12 +34,12 @@ const MW = TIMED_WIDTH - 2 * PAD, CX = TIMED_WIDTH / 2;
  */
 function lastLine(l: RuleLast): string {
   const at = clock(l.at);
-  if (keptOn(l)) return t('timed.flow.kept').replace('{reason}', l.reason).replace('{at}', at);
+  if (keptOn(l)) return t('timed.flow.kept').replace('{reason}', () => l.reason).replace('{at}', at);
   if (l.sent === false) {
-    return (l.reason === SWITCHED_ELSEWHERE ? t('timed.flow.elsewhere') : t('timed.flow.already').replace('{reason}', l.reason))
+    return (l.reason === SWITCHED_ELSEWHERE ? t('timed.flow.elsewhere') : t('timed.flow.already').replace('{reason}', () => l.reason))
       .replace('{s}', l.action).replace('{at}', at);
   }
-  return t('timed.flow.last').replace('{did}', t(`rules.did.${l.action}`)).replace('{at}', at).replace('{reason}', l.reason);
+  return t('timed.flow.last').replace('{did}', t(`rules.did.${l.action}`)).replace('{at}', at).replace('{reason}', () => l.reason);
 }
 
 interface Blk { y: number; h: number; field: string; cls: string; lines: string[]; err?: string }
@@ -71,7 +71,7 @@ export function renderTimedTrace(o: TimedTraceOpts): TemplateResult {
   const last = tr?.last;
   add('timed-device', tm ? tone(tm.device === null ? null : tm.device === 'on') : '', [
     o.deviceName(cfg.device),
-    tm ? t('timed.flow.state').replace('{s}', tm.device ?? word(null)) : t(cfg.invert ? 'timed.flow.cmdInvert' : 'timed.flow.cmd'),
+    tm ? t('timed.flow.state').replace('{s}', () => tm.device ?? word(null)) : t(cfg.invert ? 'timed.flow.cmdInvert' : 'timed.flow.cmd'),
     ...(last ? [lastLine(last)] : []),
   ], last?.error);
 

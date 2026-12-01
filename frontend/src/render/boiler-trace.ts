@@ -79,7 +79,9 @@ export function renderBoilerTrace(o: BoilerTraceOpts): TemplateResult {
     const settling = b?.settling !== undefined && b.settling > o.now
       ? [t('boiler.flow.settling').replace('{left}', countdown(Math.ceil((b.settling - o.now) / 1000)))] : [];
     add('boiler-grid', b ? (b.grid === null ? tone(null) : '') : '', [o.gridName(g.block), b ? watts(b.grid) : t('boiler.flow.gridPower'), ...settling]);
-    const formula = t('boiler.flow.formula').replace('{nominal}', shown(g.nominal));
+    // The engine counts the boiler's draw 0 while the relay is known off: said where its block shows another value.
+    const offDraw = !!b && b.relay === 'off' && b.headroom !== null && b.boilerW !== 0;
+    const formula = t(offDraw ? 'boiler.flow.formulaOff' : 'boiler.flow.formula').replace('{nominal}', shown(g.nominal));
     const over = b && b.headroom !== null ? b.headroom > g.limit : null;
     // not judged (spec reading-stats §4.1): the meters settle after a switch, or an unknown draw leaves it undecided
     const unjudged = !!b && (settling.length > 0 || (b.boilerW === null && b.relay !== 'off' && b.grid !== null

@@ -152,15 +152,15 @@ export function renderActiveDialog(o: ActiveDialogOpts): TemplateResult | typeof
         { ...cancel, action: 'new-cancel' },
       ]);
     case 'delete':
-      return renderDialog(t('delete.title'), t('delete.text').replace('{name}', o.planName), [
+      return renderDialog(t('delete.title'), t('delete.text').replace('{name}', () => o.planName), [
         { action: 'delete-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDelete },
         { ...cancel, action: 'delete-cancel' },
       ]);
     case 'delete-rule':
-      return renderDialog(t('delete.rule.title'), t('delete.rule.text').replace('{name}', o.ruleName), [
+      return renderDialog(t('delete.rule.title'), t('delete.rule.text').replace('{name}', () => o.ruleName), [
         { action: 'delete-rule-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDeleteRule },
         { ...cancel, action: 'delete-rule-cancel' },
-      ], o.ruleUsers.length > 0 ? t('delete.rule.usedBy').replace('{names}', o.ruleUsers.join(', ')) : null);
+      ], o.ruleUsers.length > 0 ? t('delete.rule.usedBy').replace('{names}', () => o.ruleUsers.join(', ')) : null);
     case 'delete-device': {
       const d = o.device;
       if (!d) return nothing;

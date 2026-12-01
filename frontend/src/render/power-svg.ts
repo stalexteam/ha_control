@@ -182,7 +182,7 @@ function absorbedLine(s: PowerSchema, ids: Id[], g: GeoCtx, width: number): Line
   // only a name is cut: the count text always fits the narrowest block
   const one = t('power.absorbed.one');
   const text = names.length === 1
-    ? one.replace('{name}', fit(names[0], width - 12 - one.replace('{name}', '').length * NOTE_PX * 0.55))
+    ? one.replace('{name}', () => fit(names[0], width - 12 - one.replace('{name}', '').length * NOTE_PX * 0.55))
     : t('power.absorbed.many').replace('{n}', String(names.length));
   return { kind: 'text', value: text, small: true, title: names.join(', ') };
 }
@@ -310,7 +310,7 @@ function renderChips(s: PowerSchema, b: Transfer, live: BlockLive | undefined, o
 /** A readable reason for an alert code from the server; an unknown code reads as itself. */
 function alertText(code: string): string {
   const entity = /^unavailable:(.*)$/.exec(code);
-  if (entity) return t('power.alert.unavailable').replace('{entity}', entity[1]);
+  if (entity) return t('power.alert.unavailable').replace('{entity}', () => entity[1]);
   if (code === 'missing-device') return t('power.alert.missingDevice');
   if (code === 'disagree') return t('power.alert.disagree');
   return code;

@@ -57,7 +57,7 @@ export class MetaSource {
     this.h.requestUpdate();
     void loadRegistries(hass).then(
       regs => { this.regs = regs; this.error = null; },
-      err => { this.error = t('binding.registryError').replace('{error}', messageOf(err)); },
+      err => { this.error = t('binding.registryError').replace('{error}', () => messageOf(err)); },
     ).finally(() => { this.pending = false; this.h.requestUpdate(); });
   }
 }

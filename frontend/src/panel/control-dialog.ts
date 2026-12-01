@@ -1,6 +1,6 @@
 import { html, type TemplateResult } from 'lit';
 import { isButtonSource, isEventSource, type ControlAction, type ControlDo, type ControlSource, type Device, type Rule, type RuleInput } from '../model/types';
-import { controlActionsFor, controlEvents, controlLists, eventSourceLabel } from '../model/rules';
+import { controlActionsFor, controlEvents, controlLists, eventSourceLabel, offeredEvents } from '../model/rules';
 import { renderControlFlow } from '../render/control-flow';
 import { actionList, gateGroup, inputName, inputRow, nameField, picker, renderRuleFrame, sourceOptions, type RuleDialogOpts } from './rule-dialog';
 import { t } from '../i18n';
@@ -84,7 +84,7 @@ export function renderControlDialog(o: ControlDialogOpts): TemplateResult {
       ${freeButtons.map(b => html`<option value=${`b:${b.id}`}>${b.name}</option>`)}
     </optgroup>` : undefined;
   // Events of the plan's purpose-built rules that are not sources yet.
-  const events = o.otherRules.flatMap(r => controlEvents(r).map(what => ({ rule: r, what })))
+  const events = o.otherRules.flatMap(r => offeredEvents(r).map(what => ({ rule: r, what })))
     .filter(x => !c.sources.some(s => isEventSource(s) && s.event.rule === x.rule.id && s.event.what === x.what));
   const eventGroup = events.length > 0 ? html`<optgroup label=${t('control.group.events')}>
       ${events.map(x => html`<option value=${`e:${x.rule.id}:${x.what}`}>${eventSourceLabel(x.rule.name, x.what)}</option>`)}

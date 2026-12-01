@@ -45,6 +45,12 @@ async function openNew(el: PlanStudioPanel): Promise<void> {
   await press(el, 'button[data-template="control"]');
 }
 
+/** Button hall with its Auto action (hold) enabled. */
+const withAuto = (p: Plan) => {
+  const b = p.levels[0].devices.find(d => d.id === 'd-button-hall')!;
+  if (b.props.kind === 'smart_button') b.props.autoEnabled = true;
+};
+
 describe('Load control dialog', () => {
   beforeEach(() => { document.body.innerHTML = ''; localStorage.clear(); });
 
@@ -235,7 +241,7 @@ describe('Load control dialog', () => {
   it('the gate has its own hint in the Load control dialog; the condition dialog keeps its own', async () => {
     const el = await open([condRule(), ctlRule()]);
     await openNew(el);
-    expect(q(el, '.rsettings').textContent).toContain('While this is false or unknown, "on" and "toggle" events are dropped and nothing is replayed later. "off" events always act.');
+    expect(q(el, '.rsettings').textContent).toContain('While this is false or unknown, "on", "toggle" and "auto" events are dropped and nothing is replayed later. "off" events always act.');
     expect(q(el, '.rsettings').textContent).not.toContain('Actions are sent only while the gate is open.');
     await press(el, 'button[data-action="rule-cancel"]');
     await press(el, 'button[data-template="condition"]');
@@ -273,8 +279,19 @@ describe('Load control dialog', () => {
     expect(labels()).not.toContain('When auto');
   });
 
-  it('When auto counts as an action: a rule with only an auto action has no "no actions" hint', async () => {
+  it('When auto needs a smart button source with an Auto action: a problem that blocks OK; none without an auto list', async () => {
     const el = await open([]);
+    await openNew(el);
+    await choose(el, 'select[data-action="add-source"]', 'b:d-button-hall'); // Button hall has no Auto action
+    await choose(el, 'select[data-action="add-action-on"]', 'd-light');
+    expect(problems(el)).toEqual([]);
+    await choose(el, 'select[data-action="add-action-auto"]', 'd-light');
+    expect(problems(el)).toEqual(['When auto needs a smart button source with an Auto action']);
+    expect(okBtn(el).disabled).toBe(true);
+  });
+
+  it('When auto counts as an action: a rule with only an auto action has no "no actions" hint', async () => {
+    const el = await open([], withAuto);
     await openNew(el);
     await choose(el, 'select[data-action="add-source"]', 'b:d-button-hall');
     expect(problems(el)).toEqual(['Add an action to at least one list']);
