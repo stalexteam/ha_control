@@ -2,13 +2,13 @@
 
 import pytest
 
-from expected import BOUNCE, EXPIRE, RETRY, Expected, expect, passing, service
+from expected import BOUNCE, BOUNCE_AGAIN, BOUNCE_MAX, EXPIRE, RETRY, Expected, expect, passing, service
 
 E = "switch.relay"
 
 
 def test_constants():
-    assert (RETRY, EXPIRE, BOUNCE) == (10, 60, 1)
+    assert (RETRY, EXPIRE, BOUNCE, BOUNCE_AGAIN, BOUNCE_MAX) == (10, 60, 1, 5, 3)
 
 
 def test_a_match_is_ours_and_uses_the_record_up():
@@ -165,7 +165,7 @@ def _confirmed(state="on", by="r1", at=0.0):
 @pytest.mark.parametrize("state,other", [("on", "off"), ("off", "on")])
 def test_another_known_state_within_1_s_of_the_confirmation_is_a_bounce(state, other):
     x = _confirmed(state)
-    assert x.bounce(E, other, 0.07) == (state, "r1", False)
+    assert x.bounce(E, other, 0.07) == (state, "r1", 0)  # no re-send in its episode yet
     assert x.bounce(E, state, 0.08) is None  # used up: told once per confirmation
 
 
@@ -188,7 +188,7 @@ def test_a_moving_valve_keeps_the_window():
     x.sent("valve.v", "closed", 0.0, "r1")
     x.arrived("valve.v", "closed", 0.5, keep=True)
     assert x.bounce("valve.v", "opening", 0.6) is None
-    assert x.bounce("valve.v", "open", 0.9) == ("closed", "r1", False)
+    assert x.bounce("valve.v", "open", 0.9) == ("closed", "r1", 0)
 
 
 def test_only_a_real_change_opens_the_window():
@@ -208,26 +208,26 @@ def test_a_different_command_ends_the_window(state, by):
 def test_an_identical_command_keeps_the_window():
     x = _confirmed()
     x.sent(E, "on", 0.5, "r1")  # the same command again (the device reads on already)
-    assert x.bounce(E, "off", 0.6) == ("on", "r1", False)
+    assert x.bounce(E, "off", 0.6) == ("on", "r1", 0)
 
 
 def test_the_re_send_is_a_fresh_record_hiding_the_bounce_and_its_next_bounce_is_reported_again():
     x = _confirmed(at=100.0)
     x.bounce(E, "off", 100.07)
     assert x.hidden(E) is None
-    x.sent(E, "on", 100.07, "r1", bounce=True)  # sent once more
+    x.sent(E, "on", 100.07, "r1", bounce=1)  # sent once more
     assert x.hidden(E) == "on"  # the rules keep reading the commanded state
     assert x.next_at() == 110.07  # a fresh RETRY / EXPIRE clock
     assert x.arrived(E, "on", 100.2, keep=True) is True
     assert x.hidden(E) is None
-    assert x.bounce(E, "off", 100.3) == ("on", "r1", True)  # the episode bounced before
+    assert x.bounce(E, "off", 100.3) == ("on", "r1", 1)  # the episode had one re-send
 
 
 @pytest.mark.parametrize("state", ["unavailable", "on"])
 def test_any_change_ends_the_hiding(state):
     x = _confirmed()
     x.bounce(E, "off", 0.07)
-    x.sent(E, "on", 0.07, "r1", bounce=True)
+    x.sent(E, "on", 0.07, "r1", bounce=1)
     x.arrived(E, state, 0.5, keep=True)
     assert x.hidden(E) is None and x.reveal(E) is None
 
@@ -235,21 +235,85 @@ def test_any_change_ends_the_hiding(state):
 def test_reveal_ends_the_hiding_once_and_the_re_send_still_retries_and_expires():
     x = _confirmed()
     x.bounce(E, "off", 0.07)
-    x.sent(E, "on", 0.07, "r1", bounce=True)
+    x.sent(E, "on", 0.07, "r1", bounce=1)
     assert x.due(10.07) == [(E, "on", "r1", "retry")]
     assert x.reveal(E) == "on" and x.hidden(E) is None and x.reveal(E) is None
     assert x.due(60.07) == [(E, "on", "r1", "expire")]
 
 
-def test_a_new_command_after_a_reported_second_bounce_starts_a_new_episode():
+def test_a_new_command_after_a_reported_bounce_of_a_re_send_starts_a_new_episode():
     x = _confirmed()
     x.bounce(E, "off", 0.07)
-    x.sent(E, "on", 0.07, "r1", bounce=True)
+    x.sent(E, "on", 0.07, "r1", bounce=1)
     x.arrived(E, "on", 0.2, keep=True)
-    assert x.bounce(E, "off", 0.3)[2] is True
+    assert x.bounce(E, "off", 0.3)[2] == 1
     x.sent(E, "on", 30.0, "r1")  # the rule's next on (new motion)
     x.arrived(E, "on", 30.06, keep=True)
-    assert x.bounce(E, "off", 30.07) == ("on", "r1", False)
+    assert x.bounce(E, "off", 30.07) == ("on", "r1", 0)
+
+
+# --- repeated bounces: up to BOUNCE_MAX re-sends per command episode, BOUNCE_AGAIN s after each re-send's confirmation --
+
+
+def _resent(x, n, at, state="on", other="off", by="r1"):
+    """The device leaves the confirmed state at `at`: a bounce told with the episode's n - 1 re-sends; the n-th re-send
+    goes at once and is confirmed 0.25 s later."""
+    assert x.bounce(E, other, at) == (state, by, n - 1)
+    x.sent(E, state, at, by, bounce=n)
+    assert x.hidden(E) == state
+    assert x.arrived(E, state, at + 0.25, keep=True) is True
+    assert x.hidden(E) is None
+
+
+@pytest.mark.parametrize("after,bounce", [(2.0, True), (3.0, True), (4.9, True), (5.0, False), (6.0, False)])
+def test_after_a_re_send_is_confirmed_the_window_is_5_s(after, bounce):
+    x = _confirmed()
+    _resent(x, 1, 0.5)  # confirmed at 0.75
+    assert (x.bounce(E, "off", 0.75 + after) is not None) is bounce
+
+
+def test_the_live_sequence_bounce_at_half_a_second_then_again_at_3_s_is_a_second_re_send():
+    x = _confirmed(at=100.0)  # confirmed at 100.06
+    _resent(x, 1, 100.5)  # off at +0.54 s, the on once more, confirmed at 100.75
+    _resent(x, 2, 103.75)  # off 3.0 s after the re-sent on: a bounce again
+    assert x.next_at() is None  # confirmed: nothing to retry
+
+
+def test_three_re_sends_per_episode_then_the_bounce_is_told_with_all_of_them():
+    x = _confirmed()
+    for n, at in ((1, 0.5), (2, 3.5), (3, 6.5)):
+        _resent(x, n, at)
+    assert x.bounce(E, "off", 9.5) == ("on", "r1", BOUNCE_MAX)  # the caller delivers it ("device switched back")
+    assert x.bounce(E, "on", 9.6) is None  # told once
+
+
+@pytest.mark.parametrize("state,by,at,count", [
+    ("off", "r1", 1.0, 0), ("on", "r2", 1.0, 0), ("on", "r1", 30.0, 0),  # a new episode: no re-send yet
+    ("on", "r1", 1.0, 1),  # the same command inside the window continues the episode
+])
+def test_the_re_sends_count_per_command_episode(state, by, at, count):
+    x = _confirmed()
+    _resent(x, 1, 0.5)
+    x.sent(E, state, at, by)
+    x.arrived(E, state, at + 0.06, keep=True)
+    assert x.bounce(E, "off" if state == "on" else "on", at + 0.5) == (state, by, count)
+
+
+def test_a_new_episode_has_the_1_s_window_again():
+    x = _confirmed()
+    _resent(x, 1, 0.5)
+    x.sent(E, "on", 30.0, "r1")
+    x.arrived(E, "on", 30.06, keep=True)
+    assert x.bounce(E, "off", 32.06) is None  # 2 s after an original confirmation: a person
+
+
+def test_the_count_is_per_entity():
+    x = _confirmed()
+    _resent(x, 1, 0.5)
+    x.sent("light.b", "on", 1.0, "r1")
+    x.arrived("light.b", "on", 1.06, keep=True)
+    assert x.bounce("light.b", "off", 1.5) == ("on", "r1", 0)
+    assert x.bounce("light.b", "on", 3.06) is None  # its own 1 s window
 
 
 @pytest.mark.parametrize("domain,svc,state", [

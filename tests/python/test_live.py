@@ -2229,14 +2229,14 @@ def test_an_off_that_bounces_back_on_is_filtered_and_the_off_is_sent_once_more(e
         for t in (110.15, 170.0):
             _tick(env, clock, t)
             await asyncio.gather(*hass.tasks)
-        # the third: the re-send's own repeat 1 s after it (a light's switch-off is sent twice); nothing else
-        assert [c[1] for c in hass.services.calls] == ["turn_off"] * 3
+        # nothing else (the light has no repeatOff: its switch-off is not repeated)
+        assert [c[1] for c in hass.services.calls] == ["turn_off"] * 2
         assert _ml(live)["verdict"] is False and _ml(live)["status"] == "ok"
 
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("after,filtered", [(0.9, True), (1.1, False)])
+@pytest.mark.parametrize("after,filtered", [(0.9, True), (1.1, False), (2.0, False)])
 def test_the_bounce_window_is_1_s_after_the_confirmation(env, after, filtered):
     async def go():
         hass, clock = FakeHass(), [100.0]
@@ -2270,22 +2270,85 @@ def test_a_person_switching_off_3_s_after_the_confirmation_is_a_switch_elsewhere
     asyncio.run(go())
 
 
-def test_a_second_bounce_is_a_switch_elsewhere_and_the_rule_shows_device_switched_back(env, caplog):
-    """Review focus 3: bounce, re-send, bounce again: delivered, the error on the sender's entry, no third command."""
+async def _bounce_resent(env, hass, clock, ctx, at, n):
+    """The light goes off at `at` right after an on was confirmed (a bounce): the filter sends the on once more at
+    once (the n-th call); the dimmer confirms it 0.1 s later. Returns the re-send's context."""
+    clock[0] = at
+    _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="on")
+    await asyncio.gather(*hass.tasks)
+    assert [c[1] for c in hass.services.calls] == ["turn_on"] * n
+    again = hass.services.calls[-1][4]
+    clock[0] = at + 0.1
+    _boiler_event(env, hass, "light.k", "on", ctx=again, old="off")
+    await asyncio.gather(*hass.tasks)
+    return again
+
+
+def test_the_dimmer_switching_off_again_3_s_after_the_re_sent_on_is_filtered_and_re_sent_again(env):
+    """Review focus 3, the live sequence: on, off at +0.54 s, the on once more, on, off again 3.0 s after it."""
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock)
+        told = _told(live, "light.k")
+        ctx = await _light_on_confirmed(env, hass, clock, live)  # on at 100.06
+        again = await _bounce_resent(env, hass, clock, ctx, 100.6, 2)  # confirmed at 100.7
+        n = len(told)
+        clock[0] = 103.7
+        _boiler_event(env, hass, "light.k", "off", ctx=again, old="on")
+        assert told[n:] == [("power", "off")]  # hidden from the runtime and the rules
+        assert live.engine._lookup("light.k")[0] == "on"
+        await asyncio.gather(*hass.tasks)
+        assert [c[1] for c in hass.services.calls] == ["turn_on"] * 3  # sent once more, at once
+        third = hass.services.calls[2][4]
+        assert live.runtime.is_own((third.id, None))
+        clock[0] = 103.8
+        _boiler_event(env, hass, "light.k", "on", ctx=third, old="off")  # the on stays
+        await asyncio.gather(*hass.tasks)
+        for t in (113.8, 170.0):
+            _tick(env, clock, t)
+            await asyncio.gather(*hass.tasks)
+        assert len(hass.services.calls) == 3  # no retry, no further command
+        tr = _ml(live)
+        assert tr["verdict"] is True and tr["status"] == "ok" and "waiting" not in tr["motionLight"]
+        assert "error" not in tr["last"] and tr["last"]["reason"] != RELEASED
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("after,filtered", [(2.0, True), (4.9, True), (6.0, False)])
+def test_the_window_after_a_re_sent_on_is_5_s(env, after, filtered):
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock)
+        ctx = await _light_on_confirmed(env, hass, clock, live)
+        await _bounce_resent(env, hass, clock, ctx, 100.5, 2)  # confirmed at 100.6
+        clock[0] = 100.6 + after
+        _boiler_event(env, hass, "light.k", "off", old="on")  # by hand, or the dimmer again
+        await asyncio.gather(*hass.tasks)
+        tr = _ml(live)
+        if filtered:
+            assert len(hass.services.calls) == 3 and tr["verdict"] is True and tr["last"]["reason"] != RELEASED
+        else:  # a change as any other: the light was switched off elsewhere
+            assert len(hass.services.calls) == 2 and tr["verdict"] is False and tr["last"]["reason"] == RELEASED
+            assert tr["status"] == "ok" and "error" not in tr["last"]
+
+    asyncio.run(go())
+
+
+def test_a_fourth_bounce_is_a_switch_elsewhere_and_the_rule_shows_device_switched_back(env, caplog):
+    """Review focus 3: three re-sends in one episode; the fourth bounce is delivered, the error on the sender's entry,
+    no fifth command."""
     async def go():
         hass, clock = FakeHass(), [100.0]
         live = await _light_start(env, hass, clock)
         told = _told(live, "light.k")
         ctx = await _light_on_confirmed(env, hass, clock, live)
-        clock[0] = 100.07
-        _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="on")
-        await asyncio.gather(*hass.tasks)
-        again = hass.services.calls[1][4]
-        clock[0] = 100.15
-        _boiler_event(env, hass, "light.k", "on", ctx=again, old="off")
-        clock[0] = 100.16
+        for n, at in ((2, 100.5), (3, 103.5), (4, 106.5)):
+            ctx = await _bounce_resent(env, hass, clock, ctx, at, n)
+        assert _ml(live)["status"] == "ok" and _ml(live)["verdict"] is True
+        clock[0] = 109.5
         with caplog.at_level("WARNING"):
-            _boiler_event(env, hass, "light.k", "off", ctx=again, old="on")  # again: not filtered
+            _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="on")  # the fourth: not filtered
         assert told[-3:] == [("runtime", "off"), ("power", "off"), ("engine", "off")]
         tr = _ml(live)
         assert tr["verdict"] is False and tr["motionLight"]["waiting"] is True
@@ -2293,16 +2356,79 @@ def test_a_second_bounce_is_a_switch_elsewhere_and_the_rule_shows_device_switche
         assert tr["last"]["error"] == "device switched back" and tr["last"]["action"] == "on"
         assert len([r for r in caplog.records if "switched back" in r.getMessage()]) == 1
         await asyncio.gather(*hass.tasks)
-        for t in (110.16, 170.0):
+        for t in (119.5, 170.0):
             _tick(env, clock, t)
             await asyncio.gather(*hass.tasks)
-        assert len(hass.services.calls) == 2  # no third command
+        assert len(hass.services.calls) == 4  # no fifth command
         clock[0] = 200.0
         _boiler_event(env, hass, "binary_sensor.pir", "off", old="on")
         _boiler_event(env, hass, "binary_sensor.pir", "on", old="off")  # new motion: the rule's next on
         await asyncio.gather(*hass.tasks)
-        assert [c[1] for c in hass.services.calls] == ["turn_on"] * 3
+        assert [c[1] for c in hass.services.calls] == ["turn_on"] * 5
         assert _ml(live)["status"] == "ok" and "error" not in _ml(live)["last"]
+        ctx = hass.services.calls[4][4]
+        clock[0] = 200.06
+        _boiler_event(env, hass, "light.k", "on", ctx=ctx, old="off")
+        await _bounce_resent(env, hass, clock, ctx, 200.5, 6)  # a new episode: filtered again
+
+    asyncio.run(go())
+
+
+def test_a_second_bounce_its_sender_no_longer_wants_is_a_change_as_today(env):
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _xstart(env, hass, _ws_plan(), clock, **WS_OFF)
+        asked = []
+        bounced = live.engine.command_bounced
+        live.engine.command_bounced = lambda *a: (asked.append(a[2]), bounced(*a))[1]
+        _boiler_event(env, hass, "binary_sensor.leak", "on", old="off")
+        await asyncio.gather(*hass.tasks)
+        clock[0] = 0.06
+        _boiler_event(env, hass, "switch.sock", "on", ctx=hass.services.calls[0][4], old="off")
+        clock[0] = 0.5
+        _boiler_event(env, hass, "switch.sock", "off", old="on")  # the first bounce: re-sent
+        await asyncio.gather(*hass.tasks)
+        assert [c[1] for c in hass.services.calls] == ["turn_on"] * 2 and _press(live) is None
+        clock[0] = 0.6
+        _boiler_event(env, hass, "switch.sock", "on", ctx=hass.services.calls[1][4], old="off")
+        clock[0] = 1.0
+        _boiler_event(env, hass, "binary_sensor.leak", "off", old="on")  # a newer firing (no action): the on is stale
+        clock[0] = 2.6
+        _boiler_event(env, hass, "switch.sock", "off", old="on")  # within 5 s, but nobody wants the on any more
+        assert asked == ["on", "on"]  # a bounce again, asked
+        assert _press(live)["value"] == "off"  # delivered: the wall switch sees a press
+        await asyncio.gather(*hass.tasks)
+        assert len(hass.services.calls) == 2
+        tr = live.engine.snapshot("p1")["r1"]
+        assert tr["status"] == "ok" and "error" not in tr["last"]
+
+    asyncio.run(go())
+
+
+def test_a_lost_second_re_send_is_retried_and_the_rules_see_the_device_at_its_retry_point(env):
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock)
+        told = _told(live, "light.k")
+        ctx = await _light_on_confirmed(env, hass, clock, live)
+        ctx = await _bounce_resent(env, hass, clock, ctx, 100.5, 2)  # confirmed at 100.6
+        clock[0] = 103.6
+        _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="on")  # filtered; the second re-send is lost
+        await asyncio.gather(*hass.tasks)
+        assert [c[1] for c in hass.services.calls] == ["turn_on"] * 3
+        clock[0] = 113.5
+        assert live.engine._lookup("light.k")[0] == "on" and _ml(live)["verdict"] is True  # still hidden
+        n = len(told)
+        _tick(env, clock, 113.6)  # a fresh 10 s from the second re-send
+        await asyncio.gather(*hass.tasks)
+        assert [c[1] for c in hass.services.calls] == ["turn_on"] * 4  # the retry goes out
+        assert told[n:] == [("runtime", "off"), ("engine", "off")]  # the change they did not see
+        tr = _ml(live)
+        assert tr["verdict"] is False and tr["motionLight"]["waiting"] is True and tr["last"]["reason"] == RELEASED
+        _tick(env, clock, 163.6)
+        tr = _ml(live)
+        assert tr["status"] == "error" and tr["reason"] == "not confirmed" and tr["last"]["error"] == "not confirmed"
+        assert len(hass.services.calls) == 4
 
     asyncio.run(go())
 
@@ -3166,9 +3292,17 @@ def test_a_failed_announcement_is_service_failed_and_never_sent_again(env):
     asyncio.run(go())
 
 
-# --- a light's switch-off is sent twice, 1 s apart (a dimmer may drop it while Zigbee2MQTT reports off at once) ----------
+# --- a light's switch-off is sent twice, 1 s apart, when its device has repeatOff (a dimmer may drop it while
+# Zigbee2MQTT reports off at once) -------------------------------------------------------------------------------------
 
 LAMP_OFF = ("light", "turn_off", {"entity_id": "light.k"})
+
+
+def _repeat_plan():
+    """The kitchen light motion control rule; the light device sends its switch-off twice (repeatOff)."""
+    plan = _motion_plan()
+    plan["levels"][0]["devices"][0]["props"]["repeatOff"] = True
+    return plan
 
 
 def _repeats(env):
@@ -3182,9 +3316,10 @@ def _fire(timers):
         t["action"](datetime.datetime.now())
 
 
-async def _light_off_sent(env, hass, clock):
-    """The light found on under motion; the motion ends, the off delay is over: the rule switches it off at 100.0."""
-    live = await _light_start(env, hass, clock, **{"light.k": "on", "binary_sensor.pir": "on"})
+async def _light_off_sent(env, hass, clock, plan=None):
+    """The light found on under motion; the motion ends, the off delay is over: the rule switches it off at 100.0. The
+    light has repeatOff unless another plan is given."""
+    live = await _light_start(env, hass, clock, plan or _repeat_plan(), **{"light.k": "on", "binary_sensor.pir": "on"})
     _boiler_event(env, hass, "binary_sensor.pir", "off", old="on")
     _tick(env, clock, 100.0)
     await asyncio.gather(*hass.tasks)
@@ -3219,6 +3354,87 @@ def test_a_light_switch_off_is_sent_once_more_1_s_later_and_the_rule_sees_nothin
             _tick(env, clock, t)
             await asyncio.gather(*hass.tasks)
         assert len(hass.services.calls) == 2 and _ml(live) == before
+
+    asyncio.run(go())
+
+
+def test_a_light_without_repeat_off_gets_one_switch_off(env):
+    """Review focus 4."""
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_off_sent(env, hass, clock, _motion_plan())
+        clock[0] = 100.06
+        _boiler_event(env, hass, "light.k", "off", ctx=hass.services.calls[0][4], old="on")
+        await asyncio.gather(*hass.tasks)
+        assert not _repeats(env)
+        for t in (101.0, 110.0, 170.0):
+            _tick(env, clock, t)
+            await asyncio.gather(*hass.tasks)
+        assert [c[:3] for c in hass.services.calls] == [LAMP_OFF]
+        assert _ml(live)["verdict"] is False and _ml(live)["status"] == "ok"
+
+    asyncio.run(go())
+
+
+def _repeat_off_plans():
+    """p1: light.k of a ceiling light without the prop and a wall light with it (a shared entity); p0: light.z with
+    the prop, a socket bound to light.s with it (not a light kind), a ceiling light over switch.w with it (not a light
+    entity) and a wall light over light.n with a value other than true."""
+    plan = _motion_plan()
+    second = {"id": "lamp2", "name": "lamp2", "props": {"kind": "wall_light", "repeatOff": True},
+              "bindings": {"control": "light.k"}}
+    plan["levels"].append({"devices": [second]})
+    other = {"id": "p0", "levels": [{"devices": [
+        {"id": "z", "name": "z", "props": {"kind": "ceiling_light", "repeatOff": True}, "bindings": {"control": "light.z"}},
+        {"id": "s", "name": "s", "props": {"kind": "socket", "repeatOff": True}, "bindings": {"control": "light.s"}},
+        {"id": "w", "name": "w", "props": {"kind": "ceiling_light", "repeatOff": True}, "bindings": {"control": "switch.w"}},
+        {"id": "n", "name": "n", "props": {"kind": "wall_light", "repeatOff": "yes"}, "bindings": {"control": "light.n"}},
+    ]}]}
+    return other, plan, second
+
+
+async def _repeat_off_start(env, hass, plans):
+    hass.services.known |= {("light", "turn_on"), ("light", "turn_off"), ("switch", "turn_off")}
+    hass.states.d.update({"light.k": "off", "light.z": "off", "light.s": "off", "light.n": "off", "switch.w": "off",
+                          "binary_sensor.pir": "off"})
+    live = env.live.LiveRuntime(hass, FakePlans(plans))
+    live._now = lambda: 100.0
+    await live.async_start()
+    return live
+
+
+def test_any_light_device_of_a_shared_entity_with_repeat_off_enables_it(env):
+    async def go():
+        hass = FakeHass()
+        other, plan, _ = _repeat_off_plans()
+        live = await _repeat_off_start(env, hass, [other, plan])
+        for eid in ("light.k", "light.z", "light.s", "light.n", "switch.w"):
+            live._call(eid.split(".")[0], "turn_off", eid, on_error=lambda *a: None)
+        await asyncio.gather(*hass.tasks)
+        assert len(_repeats(env)) == 2
+        _fire(_repeats(env))
+        await asyncio.gather(*hass.tasks)
+        assert [c[2]["entity_id"] for c in hass.services.calls[5:]] == ["light.k", "light.z"]
+
+    asyncio.run(go())
+
+
+def test_a_save_removing_repeat_off_stops_the_repeat(env):
+    async def go():
+        hass = FakeHass()
+        other, plan, second = _repeat_off_plans()
+        live = await _repeat_off_start(env, hass, [other, plan])
+        live._call("light", "turn_off", "light.k", on_error=lambda *a: None)
+        await asyncio.gather(*hass.tasks)
+        (armed,) = _repeats(env)
+        del second["props"]["repeatOff"]
+        live.reload()  # a save
+        _fire([armed])  # armed before the save: not sent any more
+        live._call("light", "turn_on", "light.k", on_error=lambda *a: None)
+        live._call("light", "turn_off", "light.k", on_error=lambda *a: None)
+        await asyncio.gather(*hass.tasks)
+        assert not _repeats(env)
+        assert [c[1] for c in hass.services.calls] == ["turn_off", "turn_on", "turn_off"]
 
     asyncio.run(go())
 
@@ -3342,10 +3558,11 @@ def test_a_bounce_right_after_the_repeat_is_still_filtered_and_re_sent(env):
 
 
 def _light_rule_plan():
-    """A wet sensor switches a ceiling light (light.k) off."""
+    """A wet sensor switches a ceiling light (light.k, repeatOff) off."""
     plan = _plan()
     plan["levels"][0]["devices"][1] = {
-        "id": "sw", "name": "sw", "props": {"kind": "ceiling_light"}, "bindings": {"control": "light.k"}}
+        "id": "sw", "name": "sw", "props": {"kind": "ceiling_light", "repeatOff": True},
+        "bindings": {"control": "light.k"}}
     return plan
 
 

@@ -9,11 +9,13 @@ RETRY s and given up after EXPIRE s ("not confirmed"). The caller owns the clock
 
 A device that leaves the state of a command for another known state within BOUNCE s of confirming it (a real change,
 arrived with keep) did not keep the command: a bounce, told once per confirmation by bounce(); no data in between ends
-the window (a return is a fresh reading). The caller sends the command once more (sent with bounce: a fresh record, its
-RETRY / EXPIRE clock restarts, and the bounced state is hidden from the rules until the entity changes again or, at the
-latest, the re-send's retry point: hidden(), reveal()).
-The command episode keeps its bounced mark, so its next bounce is told as a repeat (not filtered by the caller). A
-different command (another state or sender) starts a new episode; an identical one continues it."""
+the window (a return is a fresh reading). The caller sends the command once more (sent with bounce = the re-send's
+number: a fresh record, its RETRY / EXPIRE clock restarts, and the bounced state is hidden from the rules until the
+entity changes again or, at the latest, the re-send's retry point: hidden(), reveal()).
+The command episode counts its re-sends: after a re-send is confirmed the window is BOUNCE_AGAIN s, and a bounce is told
+with the re-sends so far, so the caller re-sends up to BOUNCE_MAX times and delivers the next one as a change. A
+different command (another state or sender) starts a new episode (no re-send, the BOUNCE window); an identical one
+continues it."""
 
 from __future__ import annotations
 
@@ -22,6 +24,10 @@ EXPIRE = 60  # s after the command without a confirmation: given up, a command t
 # s after a confirmation: the device switching to another known state within it did not keep the command (bounces were
 # seen 2-360 ms after the confirmation; a person cannot react within 1 s)
 BOUNCE = 1
+# s after the confirmation of a bounce's re-send: the device leaving the state again within it is a bounce again (a
+# TS0502B dimmer was seen switching off a second time 2.9-3.0 s after the re-sent on)
+BOUNCE_AGAIN = 5
+BOUNCE_MAX = 3  # re-sends of a bounce per command episode; the next bounce is delivered as a change
 
 # neither the confirmation nor another state: no data, or a valve on its way
 _PASSING = (None, "unavailable", "unknown", "opening", "closing")
@@ -50,22 +56,24 @@ def service(domain: str, state: str) -> str | None:
 
 
 class _Record:
-    __slots__ = ("state", "at", "by", "retried", "lapsed", "bounced", "hiding")
+    __slots__ = ("state", "at", "by", "retried", "lapsed", "resends", "hiding")
 
-    def __init__(self, state: str, at: float, by: object, bounced: bool = False, hiding: bool = False) -> None:
+    def __init__(self, state: str, at: float, by: object, resends: int = 0, hiding: bool = False) -> None:
         self.state, self.at, self.by, self.retried = state, at, by, False
         self.lapsed = False  # the entity had no data since the first send
-        self.bounced = bounced  # its episode had a bounce: the next one is told as a repeat
+        self.resends = resends  # re-sends of a bounce in its episode so far
         self.hiding = hiding  # the re-send of a bounce: the bounced state is hidden until a change or reveal()
 
 
 class _Kept:
-    """A command the entity confirmed by a change, kept BOUNCE s for bounce()."""
+    """A command the entity confirmed by a change, kept for bounce() until `until`: BOUNCE s after the confirmation,
+    BOUNCE_AGAIN s once its episode had a re-send."""
 
-    __slots__ = ("state", "by", "at", "bounced")
+    __slots__ = ("state", "by", "until", "resends")
 
-    def __init__(self, state: str, by: object, at: float, bounced: bool) -> None:
-        self.state, self.by, self.at, self.bounced = state, by, at, bounced
+    def __init__(self, state: str, by: object, at: float, resends: int) -> None:
+        self.state, self.by, self.resends = state, by, resends
+        self.until = at + (BOUNCE_AGAIN if resends else BOUNCE)
 
 
 class Expected:
@@ -74,18 +82,19 @@ class Expected:
         # (entity, state, by, expired at) of records an identical repeat replaced at or after their expiry: due() still
         # reports them, so the lost command shows "not confirmed"
         self._expired: list[tuple[str, str, object, float]] = []
-        self._kept: dict[str, _Kept] = {}  # the latest confirmation per entity (checked against BOUNCE when used)
+        self._kept: dict[str, _Kept] = {}  # the latest confirmation per entity (its window checked when used)
 
-    def sent(self, entity_id: str, state: str, now: float, by: object, bounce: bool = False) -> None:
+    def sent(self, entity_id: str, state: str, now: float, by: object, bounce: int = 0) -> None:
         """A command to the entity was sent by `by` (opaque here); it replaces the entity's record. An identical repeat
         of the record (same state, same sender) keeps its first send time and its retried mark, so a command repeated
         every few seconds still fails after EXPIRE s; not after the entity had no data (the re-send when the device is
         back is a fresh send), and not at or after the record's expiry: the repeat is a fresh record (its late
-        confirmation is ours) and the old one's expiry is still reported by due(). bounce: the re-send of a bounce,
-        always a fresh record, marked bounced and hiding the bounced state. A different command ends the entity's
-        bounce window; an identical one keeps it and carries the episode's bounced mark."""
+        confirmation is ours) and the old one's expiry is still reported by due(). bounce: the number of this re-send
+        of a bounce in its episode (1..; 0 for any other send), always a fresh record counting it and hiding the
+        bounced state. A different command ends the entity's bounce window; an identical one keeps it and carries the
+        episode's re-sends."""
         k = self._kept.get(entity_id)
-        if k is not None and (k.state != state or k.by != by or now >= k.at + BOUNCE):
+        if k is not None and (k.state != state or k.by != by or now >= k.until):
             del self._kept[entity_id]
             k = None
         r = self._records.get(entity_id)
@@ -96,8 +105,8 @@ class Expected:
                 self._expired.append((entity_id, r.state, r.by, r.at + EXPIRE))
             elif not r.lapsed:
                 return
-        bounced = bounce or (k is not None and k.bounced) or (r is not None and r.bounced)
-        self._records[entity_id] = _Record(state, now, by, bounced, hiding=bounce)
+        resends = bounce or max(0 if k is None else k.resends, 0 if r is None else r.resends)
+        self._records[entity_id] = _Record(state, now, by, resends, hiding=bounce > 0)
 
     def arrived(self, entity_id: str, state: str | None, now: float, back: bool = False, keep: bool = False) -> bool:
         """One change of the entity's state: True when it is the expected one (the record is used up). Another known
@@ -115,27 +124,27 @@ class Expected:
         if state == r.state:
             del self._records[entity_id]
             if keep:
-                self._kept[entity_id] = _Kept(r.state, r.by, now, r.bounced)
+                self._kept[entity_id] = _Kept(r.state, r.by, now, r.resends)
             return True
         if not back:
             del self._records[entity_id]
         return False
 
-    def bounce(self, entity_id: str, state: str | None, now: float) -> "tuple[str, object, bool] | None":
+    def bounce(self, entity_id: str, state: str | None, now: float) -> "tuple[str, object, int] | None":
         """One change of the entity's state, asked before arrived(): when it leaves the state of a command confirmed
-        less than BOUNCE s ago for another known state, (the commanded state, its sender, whether its episode bounced
-        before); told once (the window is used up). No data ends the window; a moving valve or the commanded state
-        again keep it."""
+        less than BOUNCE s ago (BOUNCE_AGAIN s for the confirmation of a re-send) for another known state, (the
+        commanded state, its sender, the re-sends of its episode so far: BOUNCE_MAX or more = none left); told once
+        (the window is used up). No data ends the window; a moving valve or the commanded state again keep it."""
         k = self._kept.get(entity_id)
         if k is None:
             return None
-        if now >= k.at + BOUNCE or state in _NO_DATA:
+        if now >= k.until or state in _NO_DATA:
             del self._kept[entity_id]
             return None
         if passing(state) or state == k.state:
             return None
         del self._kept[entity_id]
-        return k.state, k.by, k.bounced
+        return k.state, k.by, k.resends
 
     def hidden(self, entity_id: str) -> str | None:
         """The commanded state while the entity's latest change was a bounce whose re-send has not arrived (no change

@@ -682,6 +682,19 @@ def test_validate_plan_light_brightness_is_an_optional_whole_percent():
         validate_plan(with_devices(vswitch(props={"kind": "virtual_switch", "brightness": 49})))
 
 
+def test_validate_plan_light_repeat_off_is_true_or_absent():
+    validate_plan(with_devices(lamp(), lamp("l2", repeatOff=True), lamp("l3", "wall_light", repeatOff=True),
+                               lamp("l4", brightness=49, repeatOff=True)))
+    for bad in (False, None, 1, 0, "true", [], {}):
+        with pytest.raises(vol.Invalid, match="repeatOff must be true or absent"):
+            validate_plan(with_devices(lamp(repeatOff=bad)))
+    for kind in ("motion_sensor", "socket", "smart_button", "wall_switch"):
+        with pytest.raises(vol.Invalid, match="only a ceiling or wall light has repeatOff"):
+            validate_plan(with_devices(lamp(kind=kind, repeatOff=True)))
+    with pytest.raises(vol.Invalid, match="only a ceiling or wall light has repeatOff"):
+        validate_plan(with_devices(vswitch(props={"kind": "virtual_switch", "repeatOff": True})))
+
+
 def test_validate_plan_rule_must_not_switch_a_virtual_switch_it_reads():
     base = with_devices(vswitch("s1"), {"id": "x", "props": {"kind": "socket"}, "bindings": {"control": "switch.x"}})
     for kw in (

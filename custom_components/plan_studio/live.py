@@ -10,7 +10,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 from homeassistant.core import CALLBACK_TYPE, Context, CoreState, HomeAssistant, callback
@@ -32,7 +32,7 @@ from .const import (
     TIMED_STORAGE_KEY,
     VIRTUAL_STORAGE_KEY,
 )
-from .expected import EXPIRE, Expected, expect, passing, service as service_for
+from .expected import BOUNCE_MAX, EXPIRE, Expected, expect, passing, service as service_for
 from .power import PowerHub, device_bindings, entity_ids as power_entity_ids
 from .readings import Readings
 from .repo import LIGHT_KINDS, brightness_ok
@@ -46,8 +46,8 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 CALL_TIMEOUT = 30  # seconds
-# s after a light's switch-off went out: it is sent once more (a dimmer may drop an off while its integration, e.g.
-# an optimistic Zigbee2MQTT, reports off at once and the device never tells otherwise)
+# s after a light's switch-off went out: it is sent once more when its device has repeatOff (a dimmer may drop an off
+# while its integration, e.g. an optimistic Zigbee2MQTT, reports off at once and the device never tells otherwise)
 REPEAT_OFF = 1
 
 
@@ -60,11 +60,9 @@ def _clock() -> str:
     return dt_util.utcnow().isoformat()
 
 
-def _brightness(plans: list[dict]) -> dict[str, int]:
-    """light entity -> brightness_pct of every light.turn_on Plan Studio sends it: the brightness of the ceiling and
-    wall light devices bound to a light entity; for an entity shared by several devices the first device with one (in
-    plan, level and device order) gives it."""
-    out: dict[str, int] = {}
+def _lights(plans: list[dict]) -> Iterator[tuple[str, dict]]:
+    """(light entity, props) of every ceiling and wall light device bound to a light entity, in plan, level and device
+    order."""
     for plan in plans:
         levels = plan.get("levels") if isinstance(plan, dict) else None
         for level in levels if isinstance(levels, list) else []:
@@ -74,12 +72,26 @@ def _brightness(plans: list[dict]) -> dict[str, int]:
                 bindings = d.get("bindings") if isinstance(d, dict) else None
                 if not isinstance(props, dict) or not isinstance(bindings, dict):
                     continue
-                if props.get("kind") not in LIGHT_KINDS:
-                    continue
-                eid, value = bindings.get("control"), props.get("brightness")
-                if isinstance(eid, str) and eid.startswith("light.") and brightness_ok(value):
-                    out.setdefault(eid, value)
+                eid = bindings.get("control")
+                if props.get("kind") in LIGHT_KINDS and isinstance(eid, str) and eid.startswith("light."):
+                    yield eid, props
+
+
+def _brightness(plans: list[dict]) -> dict[str, int]:
+    """light entity -> brightness_pct of every light.turn_on Plan Studio sends it: the brightness of the ceiling and
+    wall light devices bound to a light entity; for an entity shared by several devices the first device with one (in
+    plan, level and device order) gives it."""
+    out: dict[str, int] = {}
+    for eid, props in _lights(plans):
+        if brightness_ok(props.get("brightness")):
+            out.setdefault(eid, props["brightness"])
     return out
+
+
+def _repeat_offs(plans: list[dict]) -> set[str]:
+    """The light entities whose light.turn_off Plan Studio sends twice: bound to a ceiling or wall light device with
+    repeatOff (any such device enables it for a shared entity)."""
+    return {eid for eid, props in _lights(plans) if props.get("repeatOff") is True}
 
 
 class LiveRuntime:
@@ -124,6 +136,7 @@ class LiveRuntime:
         self._bounce_own: dict[str, bool] = {}
         self._brightness: dict[str, int] = {}  # light entity -> brightness_pct of its turn_on, from the saved plans
         self._repeats: dict[str, CALLBACK_TYPE] = {}  # light entity -> cancel of its pending repeated switch-off
+        self._repeat_offs: set[str] = set()  # light entities whose switch-off is sent twice, from the saved plans
 
     async def async_start(self) -> None:
         # The v0.4 runtime store held persisted outputs; it is no longer used.
@@ -161,6 +174,7 @@ class LiveRuntime:
     def reload(self) -> None:
         plans = self._plans.plans()
         self._brightness = _brightness(plans)  # before a load sends anything
+        self._repeat_offs = _repeat_offs(plans)
         self._keep_virtual(plans)  # before the loads read them
         self.runtime.load_plans(plans)
         # only the first load while HA is still starting is the HA start; an entry reload is not
@@ -374,11 +388,13 @@ class LiveRuntime:
         bounced = None
         if was != now:
             at = self._now()
-            # the device left a command's state right after confirming it: the first time in a command episode it is
-            # commanded once more and the change goes to the power hub only (the rules and the containers keep
-            # reading the commanded state, _view); a repeat goes everywhere and the sender shows "device switched back"
+            # the device left a command's state right after confirming it: up to BOUNCE_MAX times in a command episode
+            # it is commanded once more and the change goes to the power hub only (the rules and the containers keep
+            # reading the commanded state, _view); the next one goes everywhere and the sender shows "device switched
+            # back"
             bounced = self._expected.bounce(entity_id, now, at)
-            if bounced is not None and not bounced[2] and self._bounce_resend(entity_id, bounced[0], bounced[1], own):
+            if bounced is not None and bounced[2] < BOUNCE_MAX and self._bounce_resend(
+                    entity_id, bounced[0], bounced[1], own, bounced[2] + 1):
                 self.power.handle_state(entity_id)
                 return
             own = self._expected.arrived(entity_id, now, at, back=passing(was), keep=True) or own
@@ -394,7 +410,7 @@ class LiveRuntime:
         self.runtime.handle_state(entity_id, old, new, context, own=own)
         self.power.handle_state(entity_id)
         self.engine.handle_state(entity_id, own=own)
-        if bounced is not None and bounced[2]:
+        if bounced is not None and bounced[2] >= BOUNCE_MAX:
             self._switched_back(entity_id, bounced[0], bounced[1])
 
     def _call(
@@ -454,12 +470,13 @@ class LiveRuntime:
 
     def _dispatch(
         self, domain: str, service: str, entity_id: str | None, on_error: Callable[..., None], by: object = None,
-        retry: bool = False, data: dict | None = None, bounce: bool = False,
+        retry: bool = False, data: dict | None = None, bounce: int = 0,
     ) -> None:
         """Send one call with its own context. The state it should bring is recorded as the entity's latest command of
-        the rule `by`; a retry keeps the first send's record, the re-send of a bounce gets a fresh one (bounce). An
-        announcement (tts.speak, media_player.play_media, notify.*) brings no state (expect: None): nothing is
-        recorded, so nothing retries it. A light's switch-off is sent once more REPEAT_OFF s later (_repeat_later)."""
+        the rule `by`; a retry keeps the first send's record, the re-send of a bounce gets a fresh one (bounce: its
+        number in the command episode, 0 for any other send). An announcement (tts.speak, media_player.play_media,
+        notify.*) brings no state (expect: None): nothing is recorded, so nothing retries it. The switch-off of a light
+        with repeatOff is sent once more REPEAT_OFF s later (_repeat_later)."""
         ctx = Context()
         self.runtime.ignore_context(ctx.id)  # its state change is not a press for a wall switch
         state = expect(domain, service)
@@ -503,21 +520,22 @@ class LiveRuntime:
 
     def _repeat_later(self, entity_id: str, domain: str, service: str) -> None:
         """A command to the entity: it ends the entity's pending repeat (the newer command decides; a retry or a
-        bounce's re-send included); a light's switch-off is sent once more REPEAT_OFF s later (_repeat_off)."""
+        bounce's re-send included); the switch-off of a light with repeatOff is sent once more REPEAT_OFF s later
+        (_repeat_off)."""
         cancel = self._repeats.pop(entity_id, None)
         if cancel is not None:
             cancel()
-        if domain == "light" and service == "turn_off" and not self._stopped:
+        if domain == "light" and service == "turn_off" and entity_id in self._repeat_offs and not self._stopped:
             self._repeats[entity_id] = self._schedule(REPEAT_OFF, lambda: self._repeat_off(entity_id))
 
     def _repeat_off(self, entity_id: str) -> None:
         """A light's switch-off once more, with Plan Studio's own context: not while the light really reads on (a
-        person, or a bounce the filter handles: the device as it is, not _view) nor once stopped; no data still sends
-        it. Nothing is recorded (the first send's expected state, retry and expiry stand), the engine never hears of
-        it and it is not repeated again; a failure is only logged."""
+        person, or a bounce the filter handles: the device as it is, not _view), once a save took its repeatOff away,
+        nor once stopped; no data still sends it. Nothing is recorded (the first send's expected state, retry and
+        expiry stand), the engine never hears of it and it is not repeated again; a failure is only logged."""
         self._repeats.pop(entity_id, None)
         st = self._hass.states.get(entity_id)
-        if self._stopped or (st is not None and st.state == "on"):
+        if self._stopped or entity_id not in self._repeat_offs or (st is not None and st.state == "on"):
             return
         ctx = Context()
         self.runtime.ignore_context(ctx.id)  # its state change, if any, is not a press for a wall switch
@@ -641,10 +659,10 @@ class LiveRuntime:
         except Exception:  # noqa: BLE001 - a failing consumer must not stop the other records
             _LOGGER.exception("delivering the state of %s after a bounce failed", entity_id)
 
-    def _bounce_resend(self, entity_id: str, state: str, by: object, own: bool) -> bool:
+    def _bounce_resend(self, entity_id: str, state: str, by: object, own: bool, n: int) -> bool:
         """A bounce (expected.bounce): the command is sent once more at once with Plan Studio's context when its sender
         still wants it (engine.command_bounced, as the retry); True when it was sent. own: whether the bounce carried
-        an own context (kept for _unhide)."""
+        an own context (kept for _unhide); n: the number of this re-send in the command episode."""
         domain = entity_id.split(".", 1)[0]
         svc = service_for(domain, state)
         if svc is None:
@@ -656,16 +674,17 @@ class LiveRuntime:
             return False
         if not wanted:
             return False
-        _LOGGER.debug("%s left %s right after confirming it: %s sent once more", entity_id, state, svc)
+        _LOGGER.debug("%s left %s right after confirming it: %s sent once more (%d of %d)", entity_id, state, svc, n,
+                      BOUNCE_MAX)
         self._bounce_own[entity_id] = own
-        self._dispatch(domain, svc, entity_id, lambda *_: None, by, bounce=True)  # a failure is logged
+        self._dispatch(domain, svc, entity_id, lambda *_: None, by, bounce=n)  # a failure is logged
         return True
 
     def _switched_back(self, entity_id: str, state: str, by: object) -> None:
-        """The second bounce of a command episode (delivered as a change): a warning, and "device switched back" on the
-        entry of the rule that sent the command."""
-        _LOGGER.warning("%s switched back from %s right after confirming it, also after %s was sent once more",
-                        entity_id, state, service_for(entity_id.split(".", 1)[0], state))
+        """A bounce after the last re-send of a command episode (BOUNCE_MAX; delivered as a change): a warning, and
+        "device switched back" on the entry of the rule that sent the command."""
+        _LOGGER.warning("%s switched back from %s right after confirming it, also after %s was sent %d more times",
+                        entity_id, state, service_for(entity_id.split(".", 1)[0], state), BOUNCE_MAX)
         try:
             self.engine.command_switched_back(entity_id, by, state)
         except Exception:  # noqa: BLE001 - a failing report must not stop the runtime
