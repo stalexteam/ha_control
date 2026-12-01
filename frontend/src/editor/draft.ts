@@ -69,8 +69,11 @@ export class DraftStore {
     }
   }
 
-  /** Newest draft of any plan (used when the server has no plans, e.g. an unsaved new plan). */
-  latest(): Draft | null {
+  /**
+   * Newest draft of any plan except those `skip` names (used for a draft whose plan the server does not have, e.g. an unsaved
+   * new plan).
+   */
+  latest(skip: (planId: Id) => boolean = () => false): Draft | null {
     try {
       const s = this.storage();
       if (!s) return null;
@@ -78,7 +81,9 @@ export class DraftStore {
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
         if (!k?.startsWith(DRAFT_PREFIX)) continue;
-        const d = this.read(k.slice(DRAFT_PREFIX.length));
+        const id = k.slice(DRAFT_PREFIX.length);
+        if (skip(id)) continue;
+        const d = this.read(id);
         if (d && (!best || d.savedAt > best.savedAt)) best = d;
       }
       return best;

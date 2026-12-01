@@ -5,7 +5,7 @@ import { panBy, zoomAt } from './viewport';
 
 /** The panel members the pointer / keyboard handlers use. */
 export type InputHost = Pick<PlanStudioPanel,
-  'activeTool' | 'view' | 'history' | 'selection' | 'dialog' | 'automationsMenu' | 'closeAutomationsMenu' | 'toMm' | 'focus' | 'requestUpdate' | 'undo' | 'redo' | 'doSave' | 'deleteSelection' | 'mode' | 'toolId' | 'pickTool' | 'hint' | 'hintHover'>;
+  'activeTool' | 'view' | 'history' | 'selection' | 'dialog' | 'switching' | 'automationsMenu' | 'closeAutomationsMenu' | 'toMm' | 'focus' | 'requestUpdate' | 'undo' | 'redo' | 'doSave' | 'deleteSelection' | 'mode' | 'toolId' | 'pickTool' | 'hint' | 'hintHover'>;
 
 const MODIFIER_KEYS = ['Shift', 'Control', 'Alt', 'Meta'];
 
@@ -39,7 +39,7 @@ export class EditorInput {
   }
 
   readonly pointerDown = (e: PointerEvent) => {
-    if (this.h.dialog !== null) return; // a modal dialog covers the canvas
+    if (this.h.dialog !== null || this.h.switching) return; // a modal dialog covers the canvas; another plan is on its way
     this.h.hint.hide(); // a click, a drag or a pan: no hint
     this.h.focus();
     const el = e.currentTarget as Element;
@@ -89,7 +89,7 @@ export class EditorInput {
   };
 
   readonly dblClick = (e: MouseEvent) => {
-    if (this.h.dialog !== null) return; // a modal dialog covers the canvas
+    if (this.h.dialog !== null || this.h.switching) return; // a modal dialog covers the canvas; another plan is on its way
     if (e.button !== 0) return;
     this.h.activeTool.dblclick?.(this.toolEvent(e));
     this.h.requestUpdate();
@@ -108,7 +108,7 @@ export class EditorInput {
       if (e.key === 'Escape') { e.preventDefault(); this.h.dialog = null; } // closes without deciding: a restore prompt leaves its banner
       return;
     }
-    if (inField(e) || !this.h.history) return;
+    if (inField(e) || !this.h.history || this.h.switching) return; // nothing acts while another plan is on its way
     const ctrl = e.ctrlKey || e.metaKey;
     // Shortcuts use the physical key (e.code) so they work with any keyboard layout
     // (with a non-Latin layout e.key is a different letter).

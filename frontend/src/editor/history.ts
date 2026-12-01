@@ -40,6 +40,13 @@ export class History<T> {
     return this.present;
   }
 
+  /** Applies `f` to every retained state (past, current and future), so neither undo nor redo brings back what it changed. */
+  map(f: (s: T) => T): void {
+    this.past = this.past.map(f);
+    this.present = f(this.present);
+    this.future = this.future.map(f);
+  }
+
   get canUndo(): boolean {
     return this.past.length > 0;
   }

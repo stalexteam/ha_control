@@ -59,6 +59,42 @@ const inputDevices = (i: RuleInput): Id[] => {
 /** The other rules that take the given rule as an input. */
 export const ruleUsers = (rules: Rule[], id: Id): Rule[] => rules.filter(r => r.id !== id && ruleRefs(r).includes(id));
 
+/** A load control rule's button sources. */
+const controlButtons = (r: Rule): Id[] => (Array.isArray(r.control?.sources) ? r.control.sources : [])
+  .filter((s): s is { button: Id } => typeof s === 'object' && s !== null && isButtonSource(s)).map(s => s.button);
+
+/** A load control rule's actions of every list. */
+const controlTargets = (r: Rule): ControlAction[] => {
+  const ctl = r.control;
+  return ctl ? ([ctl.on, ctl.off, ctl.toggle, ...(ctl.auto === undefined ? [] : [ctl.auto])] as unknown[]).flatMap(l => (Array.isArray(l) ? (l as ControlAction[]) : [])) : [];
+};
+
+/**
+ * Every device id the rule names: inputs, the gate and held sources (devices, light and daylight sensors), actions, the
+ * purpose-built parts and a load control rule's buttons and actions. Derived motion light neighbours are not counted (the next
+ * Save derives them anew).
+ */
+export function ruleDeviceIds(r: Rule): Id[] {
+  const all = [...r.inputs, ...controlInputs(r), ...(r.gate ? [r.gate] : [])];
+  const m = r.motionLight;
+  return [
+    ...all.flatMap(inputDevices),
+    ...all.flatMap(i => ('light' in i.source ? [i.source.light] : 'daylight' in i.source ? [i.source.daylight] : [])),
+    ...[...r.onTrue, ...r.onFalse].map(a => a.device),
+    ...(r.vent ? [r.vent.sensor, r.vent.than] : []),
+    ...(r.boiler ? [r.boiler.device, r.boiler.button] : []),
+    ...(r.leak ? [...r.leak.sensors, ...r.leak.valves] : []),
+    ...(r.timed ? [r.timed.button, r.timed.device] : []),
+    ...(r.outside ? [r.outside.light, r.outside.sensor] : []),
+    ...(r.beurer ? [r.beurer.heater, r.beurer.source] : []),
+    ...(m ? [m.light, ...m.sensors, ...m.buttons, ...(m.daylight ? [m.daylight.sensor] : []), ...(m.blocker ? [m.blocker.device] : [])] : []),
+    ...controlButtons(r), ...controlTargets(r).map(a => a.device),
+  ];
+}
+
+/** The rules that name the device (ruleDeviceIds): a delete leaves them with a missing device. */
+export const deviceUsers = (rules: Rule[], id: Id): Rule[] => rules.filter(r => ruleDeviceIds(r).includes(id));
+
 /** Ids on a reference cycle through the candidate (the candidate first), else null. The candidate replaces the stored rule of its id. */
 export function ruleCycle(rules: Rule[], candidate: Rule): Id[] | null {
   const byId = new Map(rules.map(r => [r.id, r] as const));
@@ -155,8 +191,8 @@ export function ruleProblems(
   if (!r.name.trim()) out.push('name');
   if (r.inputs.length === 0 && !r.vent && !r.boiler && !r.leak && !r.timed && !r.outside && !r.beurer && !r.control && !r.motionLight) out.push('inputs');
   const ctl = r.control;
-  const ctlButtons = (Array.isArray(ctl?.sources) ? ctl.sources : []).filter((s): s is { button: Id } => typeof s === 'object' && s !== null && isButtonSource(s)).map(s => s.button);
-  const ctlTargets = ctl ? ([ctl.on, ctl.off, ctl.toggle, ...(ctl.auto === undefined ? [] : [ctl.auto])] as unknown[]).flatMap(l => (Array.isArray(l) ? (l as ControlAction[]) : [])) : [];
+  const ctlButtons = controlButtons(r);
+  const ctlTargets = controlTargets(r);
   const all = [...r.inputs, ...controlInputs(r), ...(r.gate ? [r.gate] : [])];
   const devices = [...all.flatMap(inputDevices), ...r.onTrue.map(a => a.device), ...r.onFalse.map(a => a.device)];
   const lights = all.flatMap(i => ('light' in i.source ? [i.source.light] : 'daylight' in i.source ? [i.source.daylight] : []));

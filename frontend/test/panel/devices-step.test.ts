@@ -159,7 +159,7 @@ describe('Equipment step devices', () => {
     expect(device(el, 'u2').props).toMatchObject({ controllable: true });
   });
 
-  it('deleting an unplaced device removes its schematic blocks and their wires in one step; Ctrl+Z restores all', async () => {
+  it('deleting an unplaced device (after the confirmation) removes its schematic blocks and their wires in one step; Ctrl+Z restores all', async () => {
     const power = {
       blocks: [
         { id: 'grid', kind: 'grid', x: 0, y: 0 },
@@ -177,6 +177,7 @@ describe('Equipment step devices', () => {
     const before = el.history!.current;
     await press(el, '[data-list="unplaced"] [data-id="u1"]');
     await press(el, '[data-action="delete-device"]');
+    await press(el, '[data-action="delete-device-confirm"]');
     expect(el.level!.devices).toHaveLength(0);
     expect(el.power.blocks.map(b => b.id)).toEqual(['grid', 'rem']);
     expect(el.power.wires).toEqual([]);
@@ -186,6 +187,7 @@ describe('Equipment step devices', () => {
     await press(el, '[data-list="unplaced"] [data-id="u1"]');
     key(el, 'keydown', 'Delete');
     await el.updateComplete;
+    await press(el, '[data-action="delete-device-confirm"]');
     expect(el.level!.devices).toHaveLength(0);
     expect(el.power.blocks.map(b => b.id)).toEqual(['grid', 'rem']);
   });

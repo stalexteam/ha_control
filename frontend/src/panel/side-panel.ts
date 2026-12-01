@@ -62,7 +62,7 @@ export function renderSide(h: PlanStudioPanel, level: Level): TemplateResult {
   };
   if (h.mode === 'equipment') {
     return renderEquipmentProps({
-      ...common, power: h.power, commit: (next, power) => h.commit(next, power),
+      ...common, power: h.power, commit: (next, power) => h.commit(next, power), deleteDevice: id => h.requestDeleteDevice(id),
       toolId: h.toolId, nextProps: h.nextProps, setNextProps: np => { h.nextProps = np; },
       nextWallMount: h.nextObj.wallMount, setNextWallMount: on => { h.nextObj = { ...h.nextObj, wallMount: on }; },
       pickDevice: id => h.pickDevice(id),

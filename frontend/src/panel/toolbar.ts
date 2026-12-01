@@ -24,7 +24,7 @@ export interface TopBarOpts {
   onSave(): void;
   onNewPlan(): void;
   onDeletePlan(): void;
-  /** A delete request is running. */
+  /** A delete request or a plan fetch is running: no pick, new plan, delete or save. */
   busy: boolean;
 }
 
@@ -46,7 +46,7 @@ export function renderTopBar(o: TopBarOpts): TemplateResult {
       ${o.lead ?? nothing}
       ${o.plans.length > 1 ? html`
         <select class="plan-pick" aria-label=${t('plan.pick')} title=${t('plan.pick')}
-          ?disabled=${o.saveState === 'saving'} .value=${fieldValue(o.planId)}
+          ?disabled=${o.busy || o.saveState === 'saving'} .value=${fieldValue(o.planId)}
           @change=${(e: Event) => {
             const el = e.target as HTMLSelectElement;
             const id = el.value;
@@ -66,7 +66,7 @@ export function renderTopBar(o: TopBarOpts): TemplateResult {
         @click=${o.onRedo}>↷</button>
       <span class="save-state ${o.saveState}" title=${o.saveState === 'error' ? o.errorMessage ?? '' : ''}>
         ${saveLabel(o)}${o.saveState === 'error' && o.errorMessage ? html`: ${o.errorMessage}` : nothing}</span>
-      <button class="btn primary" data-action="save" ?disabled=${o.saveState === 'saving'} @click=${o.onSave}>
+      <button class="btn primary" data-action="save" ?disabled=${o.busy || o.saveState === 'saving'} @click=${o.onSave}>
         ${t('action.save')}</button>
     </div>${o.steps}</div>`;
 }

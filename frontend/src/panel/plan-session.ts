@@ -13,6 +13,9 @@ import type { Dialog } from './dialogs';
 import { createTool, toolIdsFor } from './tool-factory';
 import type { PlanStudioPanel } from './plan-studio-panel';
 
+/** A rule as the copy of "Save as new" stores it: disabled. */
+const ruleOff = (r: Rule): Rule => (r.enabled === false ? r : { ...r, enabled: false });
+
 /** Plan lifecycle: load / open / switch / new / delete, local drafts and saving. */
 export class PlanSession {
   /**
@@ -39,6 +42,8 @@ export class PlanSession {
         // Prefer the plan opened / saved last (e.g. one saved as new), else the first one.
         const last = this.h.drafts.lastPlanId();
         await this.openPlan(list.some(p => p.id === last) ? last! : list[0].id);
+        // Without a draft of its own, the newest draft of a plan the server does not have (an unsaved new plan) is offered.
+        if (!this.h.pendingDraft) this.offerDraft(this.h.drafts.latest(id => list.some(p => p.id === id)));
       }
     } catch (err) {
       this.h.loadError = messageOf(err);
@@ -52,14 +57,19 @@ export class PlanSession {
    * still running after an update) is refused before anything changes: the panel reads and saves v2 plans only.
    */
   async openPlan(id: Id): Promise<void> {
-    const plan = await getPlan(this.h.hass!, id);
-    if (plan.schemaVersion !== 2) throw new Error(t('load.oldServer'));
-    this.h.drafts.cancel();
-    this.h.save.reset(plan.revision);
-    this.savedRules = plan.rules ?? [];
-    this.adopt(plan);
-    this.h.drafts.setLastPlanId(plan.id);
-    this.offerDraft(this.h.drafts.read(plan.id));
+    this.h.switching = true; // edits, Save and another pick wait for the fetch (also when it fails)
+    try {
+      const plan = await getPlan(this.h.hass!, id);
+      if (plan.schemaVersion !== 2) throw new Error(t('load.oldServer'));
+      this.h.drafts.cancel();
+      this.h.save.reset(plan.revision);
+      this.savedRules = plan.rules ?? [];
+      this.adopt(plan);
+      this.h.drafts.setLastPlanId(plan.id);
+      this.offerDraft(this.h.drafts.read(plan.id));
+    } finally {
+      this.h.switching = false;
+    }
   }
 
   /** Closes the open dialog when it is of the given kind. */
@@ -95,7 +105,7 @@ export class PlanSession {
   }
 
   pickPlan(id: Id): void {
-    if (!this.h.plan || id === this.h.plan.id || this.h.save.state === 'saving') return;
+    if (!this.h.plan || id === this.h.plan.id || this.busy()) return;
     if (this.h.save.dirty) { this.h.dialog = { kind: 'switch', to: id }; return; }
     void this.switchPlan(id);
   }
@@ -118,7 +128,8 @@ export class PlanSession {
     void this.switchPlan(id);
   }
 
-  busy(): boolean { return this.h.save.state === 'saving' || this.h.deleting; }
+  /** A save, a delete or a plan fetch is running: no other pick, new plan or delete starts meanwhile. */
+  busy(): boolean { return this.h.save.state === 'saving' || this.h.deleting || this.h.switching; }
 
   requestNewPlan(): void {
     if (!this.h.plan || this.busy()) return;
@@ -211,9 +222,18 @@ export class PlanSession {
     return !!this.h.pendingDraft && !!this.h.plan && this.h.pendingDraft.planId === this.h.plan.id;
   }
 
+  /**
+   * Opens the draft's plan with the draft's edits. A draft of another plan (one the server does not have) opens as that
+   * unsaved plan: the open plan's pending draft is written first, and nothing of the open plan's save state is kept.
+   */
   restoreDraft(d: Draft): void {
     this.h.pendingDraft = null;
     this.closeDialog('restore');
+    if (d.planId !== this.h.plan?.id) {
+      this.h.drafts.flush();
+      this.h.save.reset(null);
+      this.savedRules = [];
+    }
     this.adopt(d.plan);
     this.h.save.baseRevision = d.baseRevision;
     this.h.save.markDirty(); // the next save goes through the normal revision / conflict flow
@@ -255,7 +275,7 @@ export class PlanSession {
   }
 
   async doSave(): Promise<void> {
-    if (!this.h.plan || this.h.save.state === 'saving') return;
+    if (!this.h.plan || this.h.save.state === 'saving' || this.h.switching) return;
     const sent = this.currentPlan();
     await this.h.save.save(sent);
     this.keepSaved(sent);
@@ -264,7 +284,7 @@ export class PlanSession {
   }
 
   async doOverwrite(): Promise<void> {
-    if (!this.h.plan || this.h.save.state === 'saving') return;
+    if (!this.h.plan || this.h.save.state === 'saving' || this.h.switching) return;
     const sent = this.currentPlan();
     await this.h.save.overwrite(sent);
     this.keepSaved(sent);
@@ -273,13 +293,27 @@ export class PlanSession {
     this.h.dialog = this.h.save.state === 'conflict' ? { kind: 'conflict-again' } : null;
   }
 
+  /**
+   * "Save as new" (conflict dialog): the copy keeps the device and rule ids, so its rules are saved disabled (the server
+   * would run both plans' rules on the same entities); the open plan becomes the copy, its rules stay disabled in every
+   * undo state, and a notice says so.
+   */
   async doSaveAsNew(): Promise<void> {
-    if (!this.h.plan || this.h.save.state === 'saving') return;
+    if (!this.h.plan || this.h.save.state === 'saving' || this.h.switching) return;
     const name = `${this.h.plan.name} ${t('plan.copySuffix')}`;
     const oldId = this.h.plan.id;
-    const sent = this.currentPlan();
+    const cur = this.currentPlan();
+    const sent = cur.rules ? { ...cur, rules: cur.rules.map(ruleOff) } : cur;
     const res = await this.h.save.saveAsNew(sent, name);
-    if (res) this.keepSaved(sent);
-    if (res) { this.h.plan = res; this.h.dialog = null; this.afterSaved(oldId, res.id); } else if (this.h.save.state === 'error') this.h.dialog = null;
+    if (res) {
+      this.keepSaved(sent);
+      if (sent.rules?.length) {
+        this.h.history?.map(doc => (doc.rules ? { ...doc, rules: doc.rules.map(ruleOff) } : doc));
+        this.h.notice = t('conflict.copyRulesOff');
+      }
+      this.h.plan = res;
+      this.h.dialog = null;
+      this.afterSaved(oldId, res.id);
+    } else if (this.h.save.state === 'error') this.h.dialog = null;
   }
 }

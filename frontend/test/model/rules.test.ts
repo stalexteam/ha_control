@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   RULE_DELAY_MAX, boilerTemplate, buttonHasAuto, isBoilerDevice, isBoilerRule, isVentRule, ventTemplate, addRule, deleteRule, isLeakRule, isTimedRule, timedTemplate, isRuleInputDevice, leakProtectionTemplate, newRule, isOutsideRule, outsideTemplate, beurerTemplate, isBeurerRule, BEURER_DEFAULTS, controlTemplate, controlActionsFor, migrateControl, isControlRule, MOTION_LIGHT_DEFAULTS, isMotionLightRule, motionLightTemplate, ruleRefs, timerTemplate, ruleActionsFor, ruleCycle, ruleProblems,
-  rulesFor, ruleUsers, updateRule,
+  rulesFor, ruleUsers, updateRule, ruleDeviceIds, deviceUsers,
 } from '../../src/model/rules';
 import { deviceDefaults, emptyLevel, type Device, type DeviceKind, type Rule, type Zone } from '../../src/model/types';
 
@@ -778,5 +778,36 @@ describe('boiler rule', () => {
     const out = { ...heater('h'), zoneBlacklist: ['z1'] };
     expect(boilerTemplate(plan([out]), 'z1', 'WC').boiler?.device).toBe('');
     expect(probs(r)).toContain('boiler');
+  });
+});
+
+describe('rule devices', () => {
+  it('ruleDeviceIds names the devices of every part; deviceUsers lists the rules naming a device', () => {
+    const base = { ...newRule(null), name: 'r', inputs: [] };
+    const cond: Rule = {
+      ...base, id: 'c',
+      inputs: [{ source: { device: 'in' } }, { source: { light: 'lux', below: 10, hysteresis: 5 } }, { source: { daylight: 'day', is: 'dark' } }],
+      gate: { source: { held: { sources: [{ device: 'held' }, { rule: 'x' }], state: 'on', seconds: 60 } } },
+      onTrue: [{ device: 'on', do: 'on' }], onFalse: [{ device: 'off', do: 'off' }],
+    };
+    expect(ruleDeviceIds(cond)).toEqual(['in', 'held', 'lux', 'day', 'on', 'off']);
+    expect(ruleDeviceIds({ ...base, id: 'v', vent: { sensor: 's', than: 't', above: 9, below: 5 } })).toEqual(['s', 't']);
+    expect(ruleDeviceIds({ ...base, id: 'b', boiler: { device: 'boil', button: 'btn' } })).toEqual(['boil', 'btn']);
+    expect(ruleDeviceIds({ ...base, id: 'k', leak: { sensors: ['l1'], valves: ['v1'] } })).toEqual(['l1', 'v1']);
+    expect(ruleDeviceIds({ ...base, id: 't', timed: { button: 'btn', device: 'fan', minutes: 10 } })).toEqual(['btn', 'fan']);
+    expect(ruleDeviceIds({ ...base, id: 'o', outside: { light: 'ext', sensor: 'lux', pause: 30 } })).toEqual(['ext', 'lux']);
+    expect(ruleDeviceIds({ ...base, id: 'h', beurer: { heater: 'pad', source: 'pc', above: 200, keep: 1, every: 30 } })).toEqual(['pad', 'pc']);
+    const ml: Rule = {
+      ...base, id: 'm',
+      motionLight: { light: 'lamp', sensors: ['pir'], daylight: { sensor: 'lux', is: 'dark' }, minOn: 0, buttons: ['btn'], autoAfter: 0, blocker: { device: 'sleep', is: 'on' }, presence: true, neighbours: ['nb'] },
+    };
+    expect(ruleDeviceIds(ml)).toEqual(['lamp', 'pir', 'btn', 'lux', 'sleep']); // derived neighbours are not counted
+    const ctl: Rule = {
+      ...base, id: 'l',
+      control: { sources: [{ button: 'knob' }, { source: { device: 'src' } }, { event: { rule: 'm', what: 'auto' } }], on: [{ device: 'a', do: 'on' }], off: [], toggle: [{ device: 'b', do: 'toggle' }], auto: [{ device: 'spk', do: 'play', media: 'x' }] },
+    };
+    expect(ruleDeviceIds(ctl)).toEqual(['src', 'knob', 'a', 'b', 'spk']);
+    expect(deviceUsers([cond, ml, ctl], 'lux').map(r => r.id)).toEqual(['c', 'm']);
+    expect(deviceUsers([cond, ml, ctl], 'nb')).toEqual([]);
   });
 });

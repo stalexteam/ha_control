@@ -10,11 +10,15 @@ export type Dialog =
   | { kind: 'restore' | 'new' | 'delete' | 'conflict' | 'conflict-again' }
   | { kind: 'switch'; to: string }
   | { kind: 'delete-rule'; id: string }
+  /** A device delete that takes something with it (not on the plan, Power blocks / wires, rules using it). */
+  | { kind: 'delete-device'; id: string }
   /** The rule dialog; its content lives in the panel's `ruleDraft`. */
   | { kind: 'rule' };
 
 export interface RestoreOpts {
   savedAt: number;
+  /** The name of the draft's plan when it is not the open one (a plan the server does not have). */
+  orphanName?: string;
   onRestore(): void;
   onDiscard(): void;
 }
@@ -27,7 +31,8 @@ function formatTime(savedAt: number): string {
 export function renderDraftBanner(o: RestoreOpts): TemplateResult {
   return html`
     <div class="draft-banner" role="status">
-      <span>${t('draft.banner').replace('{time}', formatTime(o.savedAt))}</span>
+      <span>${o.orphanName === undefined ? t('draft.banner').replace('{time}', formatTime(o.savedAt))
+        : t('draft.orphanBanner').replace('{time}', formatTime(o.savedAt)).replace('{name}', () => o.orphanName!)}</span>
       <button class="btn primary" data-action="banner-restore" @click=${o.onRestore}>${t('draft.restore')}</button>
       <button class="btn" data-action="banner-discard" @click=${o.onDiscard}>${t('draft.discard')}</button>
     </div>`;
@@ -35,14 +40,15 @@ export function renderDraftBanner(o: RestoreOpts): TemplateResult {
 
 interface DialogButton { action: string; label: string; onClick(): void; primary?: boolean; disabled?: boolean }
 
-/** Modal with a title, a text, an optional muted message and a row of buttons. */
-function renderDialog(title: string, text: string, buttons: DialogButton[], message?: string | null): TemplateResult {
+/** Modal with a title, a text, optional muted message lines and a row of buttons. */
+function renderDialog(title: string, text: string, buttons: DialogButton[], message?: string | string[] | null): TemplateResult {
+  const lines = (Array.isArray(message) ? message : [message]).filter((m): m is string => !!m);
   return html`
     <div class="backdrop">
       <div class="dialog" role="dialog" aria-modal="true">
         <h3>${title}</h3>
         <p>${text}</p>
-        ${message ? html`<p class="muted">${message}</p>` : nothing}
+        ${lines.map(m => html`<p class="muted">${m}</p>`)}
         <div class="actions">
           ${buttons.map(b => html`<button class="btn${b.primary ? ' primary' : ''}" data-action=${b.action}
             ?disabled=${b.disabled ?? false} @click=${b.onClick}>${b.label}</button>`)}
@@ -51,15 +57,53 @@ function renderDialog(title: string, text: string, buttons: DialogButton[], mess
     </div>`;
 }
 
+/** What deleting a device takes with it (the 'delete-device' dialog names it). */
+export interface DeviceDelete {
+  name: string;
+  /** Not on the plan: nothing on the canvas shows it. */
+  unplaced: boolean;
+  /** Power blocks and wires the delete removes. */
+  blocksGone: number;
+  wiresGone: number;
+  /** Power blocks of a placed device that stay, marked "Device missing". */
+  blocksKept: number;
+  /** Names of the rules that use the device. */
+  users: string[];
+}
+
+/** True when a delete of the device must be confirmed: it is not on the plan, has Power blocks / wires, or a rule uses it. */
+export const deviceDeleteAsks = (d: DeviceDelete): boolean =>
+  d.unplaced || d.blocksGone + d.wiresGone + d.blocksKept > 0 || d.users.length > 0;
+
+const count = (n: number, one: string, many: string): string => t(n === 1 ? one : many).replace('{n}', String(n));
+
+/** The muted lines of the 'delete-device' dialog. */
+function deviceDeleteLines(d: DeviceDelete): string[] {
+  const gone = [
+    ...(d.blocksGone > 0 ? [count(d.blocksGone, 'delete.device.block', 'delete.device.blocks')] : []),
+    ...(d.wiresGone > 0 ? [count(d.wiresGone, 'delete.device.wire', 'delete.device.wires')] : []),
+  ];
+  return [
+    ...(d.unplaced ? [t('delete.device.unplaced')] : []),
+    ...(gone.length > 0 ? [t('delete.device.powerGone').replace('{items}', () => gone.join(', '))] : []),
+    ...(d.blocksKept > 0 ? [t('delete.device.powerKept').replace('{items}', () => count(d.blocksKept, 'delete.device.block', 'delete.device.blocks'))] : []),
+    ...(d.users.length > 0 ? [t('delete.device.usedBy').replace('{names}', () => d.users.join(', '))] : []),
+  ];
+}
+
 /** State and handlers of the panel's modal dialogs; renderActiveDialog renders the open one. */
 export interface ActiveDialogOpts {
   dialog: Dialog | null;
   draft: Draft | null;
+  /** The open plan: a draft of another plan is offered by its name. */
+  planId: string;
   planName: string;
   /** The rule a 'delete-rule' dialog asks about. */
   ruleName: string;
   /** Names of the rules that take it as an input (they lose that input). */
   ruleUsers: string[];
+  /** What a 'delete-device' dialog's device takes with it (null when the device is gone). */
+  device: DeviceDelete | null;
   saving: boolean;
   message: string | null;
   restore(d: Draft): void;
@@ -67,6 +111,7 @@ export interface ActiveDialogOpts {
   startNew(): void;
   confirmDelete(): void;
   confirmDeleteRule(): void;
+  confirmDeleteDevice(): void;
   confirmSwitch(): void;
   overwrite(): void;
   saveAsNew(): void;
@@ -80,7 +125,9 @@ export function renderActiveDialog(o: ActiveDialogOpts): TemplateResult | typeof
     case 'restore': {
       const d = o.draft;
       if (!d) return nothing;
-      return renderDialog(t('draft.title'), t('draft.text').replace('{time}', formatTime(d.savedAt)), [
+      const text = d.planId === o.planId ? t('draft.text').replace('{time}', formatTime(d.savedAt))
+        : t('draft.orphanText').replace('{time}', formatTime(d.savedAt)).replace('{name}', () => d.plan.name);
+      return renderDialog(t('draft.title'), text, [
         { action: 'restore', label: t('draft.restore'), primary: true, onClick: () => o.restore(d) },
         { action: 'discard', label: t('draft.discard'), onClick: () => o.discard(d) },
       ]);
@@ -100,6 +147,14 @@ export function renderActiveDialog(o: ActiveDialogOpts): TemplateResult | typeof
         { action: 'delete-rule-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDeleteRule },
         { ...cancel, action: 'delete-rule-cancel' },
       ], o.ruleUsers.length > 0 ? t('delete.rule.usedBy').replace('{names}', o.ruleUsers.join(', ')) : null);
+    case 'delete-device': {
+      const d = o.device;
+      if (!d) return nothing;
+      return renderDialog(t('delete.device.title'), t('delete.device.text').replace('{name}', () => d.name), [
+        { action: 'delete-device-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDeleteDevice },
+        { ...cancel, action: 'delete-device-cancel' },
+      ], deviceDeleteLines(d));
+    }
     case 'switch':
       return renderDialog(t('switch.title'), t('switch.text'), [
         { action: 'switch-discard', label: t('switch.discard'), primary: true, onClick: o.confirmSwitch },

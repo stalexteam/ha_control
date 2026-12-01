@@ -12,6 +12,7 @@ import { deviceTitle } from './unplaced-devices';
 import { containerFields, containerFlags, triggerFields } from './container-fields';
 import { daylightFields } from './daylight-fields';
 import { brightnessFields } from './brightness-fields';
+import { fieldValue } from './field-value';
 import type { ContainerFeed, ContainerIntent, ContainerState } from '../live/container-feed';
 import { t } from '../i18n';
 
@@ -114,7 +115,7 @@ function phoneFields(o: BindingPropsOpts, d: Device): TemplateResult {
   const gone = cur !== '' && !services.includes(cur);
   return html`<div class="role" data-role="notify">
     <div class="role-head"><span class="role-label" data-field="notify-label">${t('phone.notify')}</span></div>
-    <select class="val wide" data-field="notify" @change=${(e: Event) => {
+    <select class="val wide" data-field="notify" .value=${fieldValue(cur)} @change=${(e: Event) => {
       const v = (e.target as HTMLSelectElement).value;
       o.commit(setDeviceProps(o.level, d.id, { notify: v === '' ? undefined : v }));
     }}>

@@ -267,6 +267,8 @@ export interface EquipmentPropsOpts {
   notice: string | null;
   /** Commits a level edit; `power` when the edit changed the schematic too, in the same undo step. */
   commit(next: Level, power?: PowerSchema): void;
+  /** The Delete button: the panel's device delete (it asks first when something goes with the device); without it the device goes at once. */
+  deleteDevice?(id: Id): void;
   setNextProps(next: Record<DeviceKind, DeviceProps>): void;
   /** The Device tool's Wall mount for the next equipment device. */
   nextWallMount: boolean;
@@ -318,7 +320,10 @@ export function renderEquipmentProps(o: EquipmentPropsOpts): TemplateResult {
         if (!nextKind) return;
         o.setNextProps({ ...o.nextProps, [nextKind]: { ...o.nextProps[nextKind], ...patch, kind: nextKind } as DeviceProps });
       },
-      onDelete: () => { if (device) editDoc(deleteDeviceDoc(level, o.power, device.id)); },
+      onDelete: () => {
+        if (!device) return;
+        if (o.deleteDevice) { o.setNotice(null); o.deleteDevice(device.id); } else editDoc(deleteDeviceDoc(level, o.power, device.id));
+      },
       onNotice: msg => o.setNotice(msg),
     })}
     ${o.notice ? html`<p class="warn">${o.notice}</p>` : nothing}

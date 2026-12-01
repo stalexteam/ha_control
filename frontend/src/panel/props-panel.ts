@@ -112,7 +112,7 @@ function newWallProps(o: PropsOpts): TemplateResult {
   const types: WallType[] = ['bearing', 'partition', 'railing'];
   return html`
     <h4>${t('props.newWall')}</h4>
-    ${row(t('props.type'), html`<select class="val" data-field="new-wall-type"
+    ${row(t('props.type'), html`<select class="val" data-field="new-wall-type" .value=${fieldValue(o.wallType)}
       @change=${(e: Event) => o.setWallType((e.target as HTMLSelectElement).value as WallType)}>
       ${types.map(v => html`<option value=${v} ?selected=${v === o.wallType}>${t(`walltype.${v}`)}</option>`)}
     </select>`)}

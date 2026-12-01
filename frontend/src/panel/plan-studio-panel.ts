@@ -40,12 +40,12 @@ import { renderTracker, trackerLive } from './tracker';
 import { panelStyles, paletteVars } from './styles';
 import { fitRect, fitView, renderGrid, revealPt, screenToMm, type View } from './viewport';
 import { EditorInput } from './input';
-import { renderActiveDialog, renderDraftBanner, type Dialog } from './dialogs';
+import { deviceDeleteAsks, renderActiveDialog, renderDraftBanner, type DeviceDelete, type Dialog } from './dialogs';
 import { DraftStore, type Draft } from '../editor/draft';
 import { ContainerFeed } from '../live/container-feed';
 import { ruleModeBubbles } from '../live/rule-mode';
 import { RulesFeed, type RuleTrace } from '../live/rules-feed';
-import { addRule, deleteRule, isRuleInputDevice, ruleUsers, leakProtectionTemplate, ventTemplate, isVentRule, isLeakRule, boilerTemplate, buttonHasAuto, isBoilerDevice, isBoilerRule, isTimedRule, timedTemplate, newRule, isOutsideRule, outsideTemplate, isMotionLightRule, isMotionButton, isBlocker, motionLightTemplate, isBeurerRule, beurerTemplate, isControlRule, controlTemplate, controlActionsFor, timerTemplate, ruleActionsFor, ruleEqual, ruleProblems, updateRule } from '../model/rules';
+import { addRule, deleteRule, deviceUsers, isRuleInputDevice, ruleUsers, leakProtectionTemplate, ventTemplate, isVentRule, isLeakRule, boilerTemplate, buttonHasAuto, isBoilerDevice, isBoilerRule, isTimedRule, timedTemplate, newRule, isOutsideRule, outsideTemplate, isMotionLightRule, isMotionButton, isBlocker, motionLightTemplate, isBeurerRule, beurerTemplate, isControlRule, controlTemplate, controlActionsFor, timerTemplate, ruleActionsFor, ruleEqual, ruleProblems, updateRule } from '../model/rules';
 import { renderAutomationsMenu, type RuleTemplate } from './rule-templates';
 import { renderRuleDialog, type RuleDialogOpts, type RuleDraft } from './rule-dialog';
 import { renderVentDialog } from './vent-dialog';
@@ -130,6 +130,11 @@ export class PlanStudioPanel extends LitElement {
   @state() plans: PlanSummary[] = [];
   /** A delete request is running. */
   @state() deleting = false;
+  /**
+   * Another plan is being fetched (openPlan): canvas edits, commits, undo / redo, Save and another pick / new / delete are
+   * refused until the fetch settles, since the plan it opens replaces whatever they did.
+   */
+  @state() switching = false;
 
   history: History<PlanDoc> | null = null;
   /** Schematic shown while the plan has none; made once per adopt, never saved until edited. */
@@ -348,7 +353,7 @@ export class PlanStudioPanel extends LitElement {
    * lazy default is never written.
    */
   commit(next: Level, power?: PowerSchema): void {
-    if (!this.history) return;
+    if (!this.history || this.switching) return;
     const stored = this.history.current.power;
     const p = power ?? (stored && pruneLevelDevices(stored, next));
     this.history.push({ ...this.history.current, level: next, ...(p && p !== this.power ? { power: p } : {}) });
@@ -358,7 +363,7 @@ export class PlanStudioPanel extends LitElement {
   }
 
   commitPower(next: PowerSchema): void {
-    if (!this.history) return;
+    if (!this.history || this.switching) return;
     this.history.push({ ...this.history.current, power: next });
     this.save.markDirty();
     this.dropStaleSelection();
@@ -367,7 +372,7 @@ export class PlanStudioPanel extends LitElement {
 
   /** Pushes a rules edit into the same undo history; an empty list drops the key. */
   commitRules(next: Rule[]): void {
-    if (!this.history) return;
+    if (!this.history || this.switching) return;
     const { rules: _old, ...rest } = this.history.current;
     this.history.push({ ...rest, ...(next.length > 0 ? { rules: next } : {}) });
     this.save.markDirty();
@@ -667,13 +672,56 @@ export class PlanStudioPanel extends LitElement {
     if (this.mode === 'power') return this.deletePower(s);
     if (s.kind === 'powerBlock' || s.kind === 'powerWire') return false;
     if (s.kind === 'device') {
-      const edit = deleteDeviceDoc(level, this.power, s.id);
-      this.commit(edit.level, edit.power);
+      this.requestDeleteDevice(s.id);
       return true;
     }
     this.commit(s.kind === 'wall' ? deleteWall(level, s.id) : s.kind === 'opening' ? deleteOpening(level, s.id)
       : deleteZone(level, s.id));
     return true;
+  }
+
+  /** What deleting the device takes with it (Power blocks and wires, rules using it); null when it is not on the edited level. */
+  deviceDelete(id: Id): DeviceDelete | null {
+    const level = this.level;
+    const d = level?.devices.find(x => x.id === id);
+    if (!level || !d) return null;
+    const p = this.power;
+    const edit = deleteDeviceDoc(level, p, id);
+    const blocks = new Set(edit.power.blocks.map(b => b.id));
+    const wires = new Set(edit.power.wires.map(w => w.id));
+    return {
+      name: d.name, unplaced: d.placement.mode === 'none',
+      blocksGone: p.blocks.filter(b => !blocks.has(b.id)).length,
+      wiresGone: p.wires.filter(w => !wires.has(w.id)).length,
+      blocksKept: edit.power.blocks.filter(b => b.kind === 'device' && b.deviceId === id).length,
+      users: deviceUsers(this.rules, id).map(r => r.name),
+    };
+  }
+
+  /**
+   * Deletes a device (Delete / Backspace, the props Delete button). One that is not on the plan, has Power blocks / wires
+   * or is used by a rule is deleted only after the 'delete-device' dialog: a stray Backspace must not take it unseen.
+   */
+  requestDeleteDevice(id: Id): void {
+    const info = this.deviceDelete(id);
+    if (!info || this.switching) return;
+    if (deviceDeleteAsks(info)) this.dialog = { kind: 'delete-device', id };
+    else this.removeDevice(id);
+  }
+
+  /** The device with its schematic edit, in one undo step. */
+  private removeDevice(id: Id): void {
+    const level = this.level;
+    if (!level?.devices.some(x => x.id === id)) return;
+    const edit = deleteDeviceDoc(level, this.power, id);
+    this.commit(edit.level, edit.power);
+  }
+
+  /** Deletes the device a 'delete-device' dialog asked about (undoable until the plan is saved). */
+  private confirmDeleteDevice(): void {
+    const d = this.dialog;
+    this.dialog = null;
+    if (d?.kind === 'delete-device') this.removeDevice(d.id);
   }
 
   /** Power step: the selected wire, or the selected block with its wires; the grid source stays (with a notice). */
@@ -691,8 +739,8 @@ export class PlanStudioPanel extends LitElement {
     this.powerFeed.setPosition(blockId, p).catch((err: unknown) => { this.notice = messageOf(err); });
   }
 
-  undo(): void { if (!this.modal) this.step(() => this.history?.undo() ?? null); }
-  redo(): void { if (!this.modal) this.step(() => this.history?.redo() ?? null); }
+  undo(): void { if (!this.modal && !this.switching) this.step(() => this.history?.undo() ?? null); }
+  redo(): void { if (!this.modal && !this.switching) this.step(() => this.history?.redo() ?? null); }
 
   /**
    * Undo / redo drop the selection, except in the Binding step (the selected device) and the Automation step (the
@@ -835,12 +883,14 @@ export class PlanStudioPanel extends LitElement {
 
   private renderDialog(): TemplateResult | typeof nothing {
     return renderActiveDialog({
-      dialog: this.dialog, draft: this.pendingDraft, planName: this.plan?.name ?? '',
+      dialog: this.dialog, draft: this.pendingDraft, planId: this.plan?.id ?? '', planName: this.plan?.name ?? '',
       ruleName: this.dialog?.kind === 'delete-rule' ? this.rules.find(r => r.id === (this.dialog as { id: string }).id)?.name ?? '' : '',
       ruleUsers: this.dialog?.kind === 'delete-rule' ? ruleUsers(this.rules, this.dialog.id).map(r => r.name) : [],
+      device: this.dialog?.kind === 'delete-device' ? this.deviceDelete(this.dialog.id) : null,
       saving: this.save.state === 'saving', message: this.save.errorMessage,
       restore: d => this.session.restoreDraft(d), discard: d => this.session.discardDraft(d), startNew: () => this.session.startNewPlan(),
-      confirmDelete: () => { void this.session.confirmDelete(); }, confirmDeleteRule: () => this.confirmDeleteRule(), confirmSwitch: () => this.session.confirmSwitch(),
+      confirmDelete: () => { void this.session.confirmDelete(); }, confirmDeleteRule: () => this.confirmDeleteRule(),
+      confirmDeleteDevice: () => this.confirmDeleteDevice(), confirmSwitch: () => this.session.confirmSwitch(),
       overwrite: () => this.session.doOverwrite(), saveAsNew: () => this.session.doSaveAsNew(),
       close: () => { this.dialog = null; },
     });
@@ -880,7 +930,7 @@ export class PlanStudioPanel extends LitElement {
           saveState: s.state, dirty: s.dirty, errorMessage: s.errorMessage,
           lead: this.narrow ? html`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>` : nothing,
           onPickPlan: id => this.session.pickPlan(id),
-          onNewPlan: () => this.session.requestNewPlan(), onDeletePlan: () => this.session.requestDelete(), busy: this.deleting,
+          onNewPlan: () => this.session.requestNewPlan(), onDeletePlan: () => this.session.requestDelete(), busy: this.deleting || this.switching,
           onUndo: () => this.undo(), onRedo: () => this.redo(), onSave: () => this.session.doSave(),
         })}
         ${renderRail(this, level)}
@@ -916,6 +966,7 @@ export class PlanStudioPanel extends LitElement {
           ${power ? this.renderHint(now) : nothing}
           ${this.pendingDraft && this.dialog?.kind !== 'restore' ? renderDraftBanner({
             savedAt: this.pendingDraft.savedAt,
+            ...(this.pendingDraft.planId === this.plan.id ? {} : { orphanName: this.pendingDraft.plan.name }),
             onRestore: () => this.session.restoreDraft(this.pendingDraft!), onDiscard: () => this.session.discardDraft(this.pendingDraft!),
           }) : nothing}
         </div>
