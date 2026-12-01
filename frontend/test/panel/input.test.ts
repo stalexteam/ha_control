@@ -132,6 +132,13 @@ describe('panel input edge cases', () => {
       expect(el.save.dirty).toBe(false);
     });
 
+    it('AltGr+S (Ctrl+Alt on Windows) in a field types its character: the default is not prevented', async () => {
+      const el = await mount();
+      const f = $<HTMLInputElement>(el, 'input.plan-name');
+      f.focus();
+      expect(ctrlS(f, { key: 'ś', ctrlKey: true, altKey: true }).defaultPrevented).toBe(false);
+    });
+
     it('Cmd+S on the canvas saves; with a dialog open only the default is prevented', async () => {
       const el = await mount();
       await drawBox(el);

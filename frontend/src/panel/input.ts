@@ -114,7 +114,8 @@ export class EditorInput {
     // Shortcuts use the physical key (e.code) so they work with any keyboard layout
     // (with a non-Latin layout e.key is a different letter).
     const k = e.code === 'KeyZ' ? 'z' : e.code === 'KeyY' ? 'y' : e.code === 'KeyS' ? 's' : e.key.toLowerCase();
-    if (ctrl && k === 's') {
+    // AltGr reports Ctrl+Alt on Windows: AltGr+S types a character (Polish ś, Czech đ), never a save.
+    if (ctrl && !e.altKey && k === 's') {
       e.preventDefault(); // never the browser's Save dialog
       if (this.h.dialog !== null || !this.h.history || this.h.switching) return; // a dialog open: nothing is saved
       if (inField(e)) (e.composedPath()[0] as HTMLElement).blur(); // its `change` commits the typed value first

@@ -31,6 +31,8 @@ export function createSelectTool(ctx: ToolContext): Tool {
 
   const setSel = (s: Selection | null) => { ctx.select(s); };
   const reset = () => { drag = null; start = null; working = null; original = null; moved = false; detachedFrom = null; };
+  /** Drops the gesture; an Alt detach gives back the selection taken before it (the detached node was never committed). */
+  const abort = () => { const before = detachedFrom; reset(); if (before) setSel(before); };
   const zones = createZoneEditor(ctx, setSel);
 
   /** Free (unsnapped) points are kept on whole millimetres. */
@@ -143,13 +145,13 @@ export function createSelectTool(ctx: ToolContext): Tool {
     },
     dblclick(e: ToolEvent) { zones.dblclick(e); },
     key(key) {
-      if (key === 'Escape' && drag) { reset(); return true; }
+      if (key === 'Escape' && drag) { abort(); return true; }
       return zones.key(key);
     },
     preview(): Preview {
       if (!drag || !working) return zones.preview();
       return { level: working, orthoFrom: drag.kind === 'node' ? drag.origin : undefined };
     },
-    cancel() { reset(); zones.cancel(); },
+    cancel() { abort(); zones.cancel(); },
   };
 }

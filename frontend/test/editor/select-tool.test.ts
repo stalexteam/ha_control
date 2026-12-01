@@ -146,6 +146,19 @@ describe('select tool', () => {
     expect(ctx.selection()).toEqual(wall);
   });
 
+  it('Escape or a cancel during an Alt-detach drag gives the wall its selection back', () => {
+    for (const abort of [(t: ReturnType<typeof createSelectTool>) => t.key('Escape', { shift: false }), (t: ReturnType<typeof createSelectTool>) => t.cancel()]) {
+      const ctx = fakeContext(box());
+      const t = createSelectTool(ctx);
+      click(t, 1500, 0);
+      const wall = ctx.selection();
+      t.down(ev(3000, 0, { alt: true })); t.move(ev(3000, 600));
+      abort(t);
+      expect(ctx.commits).toHaveLength(0);
+      expect(ctx.selection()).toEqual(wall);
+    }
+  });
+
   const withFree = () => {
     const r = addWallSegment(box(), { kind: 'free', pt: { x: 6000, y: 2000 } }, { kind: 'free', pt: { x: 7000, y: 2000 } }, props);
     return { level: r.level, wall: r.level.walls.find(w => w.id === r.wallId)! };
