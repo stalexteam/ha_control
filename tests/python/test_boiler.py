@@ -1609,3 +1609,15 @@ def test_b1_an_auto_press_while_auto_keeps_a_waiting_safety_off():
     assert w.calls == [OFF] and t["status"] == "error" and t["reason"] == "service failed"
     w.set("switch.relay", "on", {"linkquality": 90})
     assert w.calls == [OFF, OFF] and w.b()["phase"] == "blackout"
+
+
+def test_b1_a_lost_button_on_followed_by_an_auto_press_switches_on():
+    """B1: the button's ON is accepted but lost (the relay stays off, no failure); the person presses auto at once:
+    entering auto drops that command, so auto sends its own ON."""
+    w = loaded()
+    w.press("set", "on")
+    assert w.calls == [ON]
+    w.press("auto")
+    assert w.calls == [ON, ON] and w.b()["phase"] == "heating"
+    w.advance(w.t + 120)
+    assert w.calls == [ON, ON]
