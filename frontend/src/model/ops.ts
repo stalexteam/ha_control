@@ -1,5 +1,5 @@
 import { newId } from './ids';
-import type { Baseline, Id, Level, PlanNode, Pt, Wall, WallType } from './types';
+import type { Baseline, Id, Level, PlanNode, Pt, Side, Wall, WallType } from './types';
 import { add, dist, lerp, norm, projectT, scale, sub } from '../geometry/vec';
 import { findNode, nodePos } from '../geometry/walls';
 import { refreshOpenings } from './openings';
@@ -126,7 +126,7 @@ export function addWallSegment(
   const out = clone(level);
   const a = materialize(out, rf);
   const b = materialize(out, rt);
-  if (a === b) return { level, wallId: null, endNodeId: null };
+  if (a === b || out.walls.some(w => samePair(w, a, b))) return { level, wallId: null, endNodeId: null };
   const wall: Wall = { id: newId(), a, b, thickness: props.thickness, type: props.type, baseline: props.baseline };
   out.walls.push(wall);
   return { level: finalize(out, level), wallId: wall.id, endNodeId: b };
@@ -235,22 +235,72 @@ export function detachWallEnd(level: Level, wallId: Id, end: 'a' | 'b'): { level
   return { level: finalize(out, level), nodeId: node.id };
 }
 
+/** The wall joins nodes a and b (either direction). */
+const samePair = (w: Wall, a: Id, b: Id): boolean => (w.a === a && w.b === b) || (w.a === b && w.b === a);
+
+const flipSide = (s: Side): Side => (s === 'left' ? 'right' : 'left');
+
+/**
+ * Mutating on `out`: a wall on the same pair of nodes as another goes; a wall in `repointed` goes before one that is
+ * not. The openings, wall devices, hosted nodes and zone wall vertices of a dropped wall move to the wall that stays,
+ * at the same place along it: when that wall runs the other way, offsets are measured from the other end and sides,
+ * hinges and window outsides flip.
+ */
+function dropTwins(out: Level, repointed: Set<Id>): void {
+  const kept: Wall[] = [];
+  const twin = new Map<Id, { to: Wall; reversed: boolean; len: number }>();
+  for (const w of [...out.walls.filter(x => !repointed.has(x.id)), ...out.walls.filter(x => repointed.has(x.id))]) {
+    const k = kept.find(x => samePair(x, w.a, w.b));
+    if (!k) kept.push(w);
+    else twin.set(w.id, { to: k, reversed: k.a !== w.a, len: dist(nodePos(out, w.a), nodePos(out, w.b)) });
+  }
+  if (twin.size === 0) return;
+  /** Moves a hosted item (`width` along the wall from its offset); true when the wall it moved to runs the other way. */
+  const move = (h: { wallId: Id; offset: number }, width = 0): boolean => {
+    const t = twin.get(h.wallId);
+    if (!t) return false;
+    h.wallId = t.to.id;
+    if (t.reversed) h.offset = t.len - h.offset - width;
+    return t.reversed;
+  };
+  for (const o of out.openings) {
+    if (!move(o, o.width)) continue;
+    if (o.hinge) o.hinge = o.hinge === 'start' ? 'end' : 'start';
+    if (o.swing) o.swing = flipSide(o.swing);
+    if (o.outside) o.outside = flipSide(o.outside);
+  }
+  for (const d of out.devices) if (d.placement.mode === 'wall' && move(d.placement)) d.placement.side = flipSide(d.placement.side);
+  for (const n of out.nodes) if (n.host) move(n.host);
+  for (const z of out.zones) {
+    if (z.shape.kind !== 'polygon') continue;
+    for (const v of z.shape.vertices) if (v.kind === 'wall' && move(v)) v.side = flipSide(v.side);
+  }
+  out.walls = out.walls.filter(w => !twin.has(w.id));
+}
+
 /**
  * Re-points every wall end and zone node vertex at `fromId` to `intoId`; walls that collapse (a === b) go with their
- * openings.
+ * openings and wall devices, a re-pointed wall that now joins the same two nodes as another goes (its openings, wall
+ * devices, hosted nodes and zone wall vertices move to the other: dropTwins), and a node no longer lies hosted on a
+ * wall that ends at it.
  */
 export function mergeNodes(level: Level, fromId: Id, intoId: Id): Level {
   if (fromId === intoId) return level;
   const out = clone(level);
+  const repointed = new Set<Id>();
   for (const w of out.walls) {
-    if (w.a === fromId) w.a = intoId;
-    if (w.b === fromId) w.b = intoId;
+    if (w.a === fromId) { w.a = intoId; repointed.add(w.id); }
+    if (w.b === fromId) { w.b = intoId; repointed.add(w.id); }
   }
   const dead = new Set(out.walls.filter(w => w.a === w.b).map(w => w.id));
   out.walls = out.walls.filter(w => !dead.has(w.id));
   out.openings = out.openings.filter(o => !dead.has(o.wallId));
   out.devices = out.devices.filter(d => d.placement.mode !== 'wall' || !dead.has(d.placement.wallId));
-  for (const n of out.nodes) if (n.host && dead.has(n.host.wallId)) delete n.host;
+  dropTwins(out, repointed);
+  for (const n of out.nodes) {
+    const host = n.host && out.walls.find(w => w.id === n.host!.wallId);
+    if (n.host && (!host || host.a === n.id || host.b === n.id)) delete n.host;
+  }
   repointZoneNodes(out, fromId, intoId);
   out.nodes = out.nodes.filter(n => n.id !== fromId);
   dropOrphans(out);

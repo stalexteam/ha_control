@@ -144,7 +144,157 @@ describe('zones follow edits', () => {
   });
 });
 
+/** p rotated by `deg` degrees about the origin. */
+function rotated(p: Pt, deg: number): Pt {
+  const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  return { x: p.x * c - p.y * s, y: p.x * s + p.y * c };
+}
+
+/**
+ * A 6000 x 4000 house of four 100 mm walls (axes) drawn at `deg` degrees, split by a 100 mm partition drawn from wall
+ * to wall (two T-nodes): `across` from the top wall at x = `at` to the bottom wall, else from the right wall at
+ * y = `at` to the left wall. Returns the level and a point in the middle of each room (unrotated, then rotated).
+ */
+function rotatedHouse(deg: number, at: number, across: boolean): { level: Level; seeds: [Pt, Pt] } {
+  const cs = [{ x: 0, y: 0 }, { x: 6000, y: 0 }, { x: 6000, y: 4000 }, { x: 0, y: 4000 }].map(p => rotated(p, deg));
+  let r = addWallSegment(empty(), free(cs[0].x, cs[0].y), free(cs[1].x, cs[1].y), part);
+  const start = r.level.walls[0].a;
+  for (const c of [cs[2], cs[3]]) r = addWallSegment(r.level, { kind: 'node', nodeId: r.endNodeId! }, free(c.x, c.y), part);
+  r = addWallSegment(r.level, { kind: 'node', nodeId: r.endNodeId! }, { kind: 'node', nodeId: start }, part);
+  const [top, right, bottom, left] = r.level.walls.map(w => w.id);
+  const p = across
+    ? addWallSegment(r.level, { kind: 'wall', wallId: top, offset: at }, { kind: 'wall', wallId: bottom, offset: 6000 - at }, part)
+    : addWallSegment(r.level, { kind: 'wall', wallId: right, offset: at }, { kind: 'wall', wallId: left, offset: 4000 - at }, part);
+  expect(p.wallId).not.toBeNull();
+  const seeds: [Pt, Pt] = across
+    ? [{ x: at / 2, y: 2000 }, { x: (at + 6000) / 2, y: 2000 }]
+    : [{ x: 3000, y: at / 2 }, { x: 3000, y: (at + 4000) / 2 }];
+  return { level: p.level, seeds: seeds.map(s => rotated(s, deg)) as [Pt, Pt] };
+}
+
+describe('rotated plans: rooms are detected', () => {
+  it('a house drawn at 17 degrees with a partition from wall to wall has two rooms', () => {
+    const { level, seeds } = rotatedHouse(17, 1750, false);
+    expect(roomHoles(level)).toHaveLength(2);
+    const a = addWallsZone(level, seeds[0], 'A');
+    const b = addWallsZone(a.level, seeds[1], 'B');
+    expect(a.zoneId).not.toBeNull();
+    expect(b.zoneId).not.toBeNull();
+    expect(b.existing).toBe(false);
+    // 5900 wide inside; the partition (inner faces 50 either side of y 1750) leaves 1650 and 2150.
+    const [za, zb] = b.level.zones.map(z => Math.abs(polygonArea(ws(z).outline)));
+    expect(Math.abs(za - 5900 * 1650)).toBeLessThan(20);
+    expect(Math.abs(zb - 5900 * 2150)).toBeLessThan(20);
+    // The next wall edit keeps both zones.
+    const moved = moveNode(b.level, b.level.walls[0].a, rotated({ x: -10, y: 0 }, 17));
+    expect(moved.zones.map(z => ws(z).broken)).toEqual([false, false]);
+  });
+
+  it('seeded fuzz: rotated houses with a partition always have two rooms', () => {
+    let s = 20261201;
+    const rnd = (): number => {
+      // mulberry32
+      s = (s + 0x6d2b79f5) | 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const failed: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      const deg = Math.round(rnd() * 3600) / 10;
+      const across = rnd() < 0.5;
+      const at = Math.round(500 + rnd() * ((across ? 6000 : 4000) - 1000));
+      const { level, seeds } = rotatedHouse(deg, at, across);
+      const holes = roomHoles(level);
+      const outlines = seeds.map(p => outlineFromHoles(holes, p));
+      if (holes.length !== 2 || outlines.some(o => o === null) || outlines[0] === outlines[1]) {
+        failed.push(`${deg} deg, ${across ? 'across' : 'along'} at ${at}: ${holes.length} holes`);
+      }
+    }
+    expect(failed).toEqual([]);
+  });
+});
+
+describe('zones stay in their own room when a wall moves past their seed', () => {
+  /** A 3000 x 3000 box (100 mm walls on the axes) split by a partition at x 1500; zones Right (click 1750) then Left. */
+  function split() {
+    const box = addBox(empty(), { x: 0, y: 0 }, { x: 3000, y: 3000 }, part, 'axis');
+    const [top, , bottom] = box.walls.map(w => w.id);
+    const p = addWallSegment(box, { kind: 'wall', wallId: top, offset: 1500 }, { kind: 'wall', wallId: bottom, offset: 1500 }, part);
+    const right = addWallsZone(p.level, { x: 1750, y: 1500 }, 'Right');
+    const left = addWallsZone(right.level, { x: 700, y: 1500 }, 'Left');
+    return { level: left.level, partId: p.wallId! };
+  }
+  const xs = (z: Zone): [number, number] => [Math.min(...ws(z).outline.map(p => p.x)), Math.max(...ws(z).outline.map(p => p.x))];
+  const byName = (l: Level, name: string): Zone => l.zones.find(z => z.name === name)!;
+  const seedInside = (z: Zone): boolean => {
+    const { seed, outline } = ws(z);
+    return outlineFromHoles([outline], seed) !== null;
+  };
+
+  it('a partition moved 400 mm past the click of the right zone', () => {
+    const { level, partId } = split();
+    const moved = moveWall(level, partId, { x: 400, y: 0 });
+    const right = byName(moved, 'Right'), left = byName(moved, 'Left');
+    expect([ws(right).broken, ws(left).broken]).toEqual([false, false]);
+    expect(xs(right)).toEqual([1950, 2950]);
+    expect(xs(left)).toEqual([50, 1850]);
+    expect(seedInside(right) && seedInside(left)).toBe(true);
+    // A click in the left room finds Left, not Right.
+    const again = addWallsZone(moved, { x: 1000, y: 1500 }, 'X');
+    expect(again).toMatchObject({ existing: true, zoneId: left.id });
+  });
+
+  it('a partition moved past the middle of the right room in one drag', () => {
+    const { level, partId } = split();
+    const moved = moveWall(level, partId, { x: 1100, y: 0 });
+    expect(xs(byName(moved, 'Right'))).toEqual([2650, 2950]);
+    expect(xs(byName(moved, 'Left'))).toEqual([50, 2550]);
+    expect(moved.zones.map(z => ws(z).broken)).toEqual([false, false]);
+    expect(moved.zones.every(seedInside)).toBe(true);
+  });
+
+  it('the far wall moved out grows the room; the zone keeps it', () => {
+    const { level } = split();
+    const rightWall = level.walls[1].id;
+    const moved = moveWall(level, rightWall, { x: 2000, y: 0 });
+    expect(xs(byName(moved, 'Right'))).toEqual([1550, 4950]);
+    expect(xs(byName(moved, 'Left'))).toEqual([50, 1450]);
+  });
+
+  it('an outline that differs from the detected one by float noise only is kept (no change to save)', () => {
+    const { level } = split();
+    const noisy: Level = {
+      ...level,
+      zones: level.zones.map(z => (z.shape.kind === 'walls'
+        ? { ...z, shape: { ...z.shape, outline: z.shape.outline.map(p => ({ x: p.x + 1e-9, y: p.y - 1e-9 })) } }
+        : z)),
+    };
+    expect(refreshZones(noisy)).toBe(noisy);
+  });
+
+  it('an edit that leaves a room alone keeps its zone object, seed included', () => {
+    const { level } = split();
+    const moved = moveWall(level, level.walls[1].id, { x: 500, y: 0 });
+    expect(byName(moved, 'Left')).toBe(byName(level, 'Left'));
+    expect(ws(byName(moved, 'Right')).seed).not.toEqual({ x: 1750, y: 1500 }); // re-seeded inside the accepted outline
+    expect(seedInside(byName(moved, 'Right'))).toBe(true);
+  });
+});
+
 describe('wallsUnion fallback', () => {
+  it('runs again on rounded rings when the exact union fails', () => {
+    const level = rectRoomLevel(3000, 4000, 400);
+    const spy = vi.spyOn(polygonClipping, 'union').mockImplementationOnce(() => { throw new Error('boom'); });
+    try {
+      const u = wallsUnion(level, false);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(u).toHaveLength(1);
+      expect(u[0]).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('returns un-unioned polygons without holes when polygonClipping throws; zones become broken', () => {
     const z = addWallsZone(rectRoomLevel(3000, 4000, 400), { x: 1500, y: 2000 }, 'A');
     const spy = vi.spyOn(polygonClipping, 'union').mockImplementation(() => { throw new Error('boom'); });

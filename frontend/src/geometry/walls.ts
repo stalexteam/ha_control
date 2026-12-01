@@ -6,6 +6,11 @@ export interface WallFrame { a: Pt; b: Pt; dir: Pt; len: number; leftOff: number
 
 const MITER_LIMIT = 3; // x max thickness from the node
 const AREA_EPS = 1e-6;
+/**
+ * In the wall union a wall end at a T-node reaches this far (mm) into its host, so the joint stays closed on a slanted
+ * host: an end trimmed exactly at the face lies off it by float noise, and the gap joins the rooms on either side.
+ */
+const T_OVERLAP = 0.01;
 
 /** Node by id; throws when it is missing. */
 export function findNode(level: Level, id: Id): PlanNode {
@@ -88,14 +93,15 @@ function buildBodies(level: Level): Body[] {
   return bodies;
 }
 
-/** Trim each end at a T-node by the host face that looks toward the wall. */
-function trimAtHost(ends: End[], host: Body): void {
+/** Trim each end at a T-node by the host face that looks toward the wall, `overlap` mm inside the host. */
+function trimAtHost(ends: End[], host: Body, overlap: number): void {
   const hf = host.f;
   const L = perpLeft(hf.dir);
+  const d = Math.min(overlap, host.wall.thickness / 2);
   for (const e of ends) {
     if (e.body === host) continue;
     const side = dot(sub(e.far, hf.a), L);
-    const facePt = side >= 0 ? add(hf.a, scale(L, hf.leftOff)) : sub(hf.a, scale(L, hf.rightOff));
+    const facePt = side >= 0 ? add(hf.a, scale(L, hf.leftOff - d)) : sub(hf.a, scale(L, hf.rightOff - d));
     const limit = MITER_LIMIT * Math.max(e.body.wall.thickness, host.wall.thickness);
     const l = lineIntersect(leftFace(e), e.u, facePt, hf.dir);
     const r = lineIntersect(rightFace(e), e.u, facePt, hf.dir);
@@ -171,7 +177,8 @@ function stepAcrossParallel(ends: End[], n: Pt, limit: number): Set<End> {
   return new Set();
 }
 
-function joinedBodies(level: Level): Body[] {
+/** Wall bodies with their joins; `overlap`: how far T-node ends reach into their host (see trimAtHost). */
+function joinedBodies(level: Level, overlap = 0): Body[] {
   const bodies = buildBodies(level);
   const byId = new Map(bodies.map(b => [b.wall.id, b]));
   for (const node of level.nodes) {
@@ -182,7 +189,7 @@ function joinedBodies(level: Level): Body[] {
     }
     if (ends.length === 0) continue;
     const host = node.host ? byId.get(node.host.wallId) : undefined;
-    if (host) trimAtHost(ends, host);
+    if (host) trimAtHost(ends, host, overlap);
     else if (ends.length >= 2) miter(ends, { x: node.x, y: node.y });
   }
   return bodies;
@@ -230,8 +237,12 @@ function clipHalf(poly: Pt[], g: (p: Pt) => number): Pt[] {
  * an invalid opening never cuts.
  */
 export function wallPieces(level: Level, cut: (o: Opening) => boolean = () => true): Map<Id, Pt[][]> {
+  return piecesOf(level, joinedBodies(level), cut);
+}
+
+function piecesOf(level: Level, bodies: Body[], cut: (o: Opening) => boolean): Map<Id, Pt[][]> {
   const res = new Map<Id, Pt[][]>();
-  for (const b of joinedBodies(level)) {
+  for (const b of bodies) {
     const contour = ring(b);
     const ops = level.openings
       .filter(o => o.wallId === b.wall.id && !o.invalid && cut(o))
@@ -268,21 +279,36 @@ export function fromRing(r: Ring): Pt[] {
   return pts;
 }
 
-/** Union of all wall contours (or pieces). MultiPolygon: [polygon][ring][pt], rings not closed. */
+/**
+ * Union of all wall contours (or pieces), T-node ends reaching T_OVERLAP into their hosts. When polygon-clipping
+ * fails on the exact rings it runs again on rings rounded to 1e-3 mm (snapRing): rounding only where it is needed
+ * keeps the outlines of every plan that unions as it is. MultiPolygon: [polygon][ring][pt], rings not closed.
+ */
 export function wallsUnion(level: Level, cutOpenings: boolean): Pt[][][] {
-  return unionOf(cutOpenings ? [...wallPieces(level).values()].flat() : [...wallOutlines(level).values()]);
+  const bodies = joinedBodies(level, T_OVERLAP);
+  const rings = cutOpenings ? [...piecesOf(level, bodies, () => true).values()].flat() : bodies.map(ring);
+  return tryUnion(rings) ?? unionOf(rings.map(snapRing));
+}
+
+/**
+ * A ring rounded to 1e-3 mm. Float noise on near-coincident edges (a joint computed twice on a slanted wall, a cone
+ * apex on a face: 2899.999999999999 against 2900) makes polygon-clipping fail with "Unable to complete output ring".
+ */
+export const snapRing = (ring: Pt[]): Pt[] => ring.map(p => ({ x: Math.round(p.x * 1e3) / 1e3, y: Math.round(p.y * 1e3) / 1e3 }));
+
+/** Union of the polygons, or null when polygon-clipping fails on them. */
+function tryUnion(polys: Pt[][]): Pt[][][] | null {
+  const geoms: Polygon[] = polys.map(toPoly);
+  if (geoms.length === 0) return [];
+  try {
+    return polygonClipping.union(geoms[0], ...geoms.slice(1)).map(poly => poly.map(fromRing));
+  } catch {
+    return null;
+  }
 }
 
 /** Union of wall polygons (contours or pieces). MultiPolygon: [polygon][ring][pt], rings not closed. */
 export function unionOf(polys: Pt[][]): Pt[][][] {
-  const geoms: Polygon[] = polys.map(toPoly);
-  if (geoms.length === 0) return [];
-  let mp: ReturnType<typeof polygonClipping.union>;
-  try {
-    mp = polygonClipping.union(geoms[0], ...geoms.slice(1));
-  } catch {
-    // Degenerate geometry: never crash rendering; no holes means no walls zone outlines are detected.
-    return polys.map(r => [r.map(p => ({ x: p.x, y: p.y }))]);
-  }
-  return mp.map(poly => poly.map(fromRing));
+  // Degenerate geometry: never crash rendering; no holes means no walls zone outlines are detected.
+  return tryUnion(polys) ?? polys.map(r => [r.map(p => ({ x: p.x, y: p.y }))]);
 }

@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import type { Level } from '../../src/model/types';
+import type { Level, Wall } from '../../src/model/types';
 import {
   addBox, addWallSegment, boxCorners, deleteWall, detachWallEnd, finalize, mergeNodes, moveNode, moveWall, setWallProps,
   type WallProps,
 } from '../../src/model/ops';
-import { nodePos } from '../../src/geometry/walls';
+import { nodePos, wallOutlines } from '../../src/geometry/walls';
 import { addOpening } from '../../src/model/openings';
 import { addDevice } from '../../src/model/devices';
+import { addPolygonZone } from '../../src/model/zones';
 import { deviceDefaults } from '../../src/model/types';
 import { rectRoomLevel } from '../fixtures';
 
@@ -228,6 +229,92 @@ describe('mergeNodes', () => {
     expect(out.walls.find(w => w.id === top.id)).toBeUndefined();
     expect(out.openings).toHaveLength(0);
     expect(out.nodes.some(n => n.id === top.a)).toBe(false);
+  });
+});
+
+describe('mergeNodes: no self-hosted nodes, no twin walls', () => {
+  const wallOf = (id: string, a: string, b: string): Wall => ({ id, a, b, thickness: 100, type: 'partition', baseline: 'center' });
+
+  it("a wall end dropped on a T-node on that same wall un-hosts the node: a plain corner, the node moves again", () => {
+    // W (0,0)-(5000,0); stem S from the T-node T on W at offset 2000 down to (2000,3000).
+    const l: Level = {
+      ...empty(),
+      nodes: [
+        { id: 'A', x: 0, y: 0 }, { id: 'B', x: 5000, y: 0 },
+        { id: 'T', x: 2000, y: 0, host: { wallId: 'W', offset: 2000 } }, { id: 'C', x: 2000, y: 3000 },
+      ],
+      walls: [wallOf('W', 'A', 'B'), wallOf('S', 'T', 'C')],
+    };
+    const out = mergeNodes(moveNode(l, 'A', { x: 2000, y: 0 }), 'A', 'T');
+    expect(out.walls.find(w => w.id === 'W')!.a).toBe('T');
+    expect(out.nodes.find(n => n.id === 'T')!.host).toBeUndefined();
+    // W and S meet in a mitred corner: W's body reaches S's outer face (no 50 x 100 notch).
+    expect(Math.min(...wallOutlines(out).get('W')!.map(p => p.x))).toBeCloseTo(1950, 6);
+    expect(Math.min(...wallOutlines(out).get('S')!.map(p => p.y))).toBeCloseTo(-50, 6);
+    expect(nodePos(moveNode(out, 'T', { x: 2000, y: -500 }), 'T')).toEqual({ x: 2000, y: -500 });
+  });
+
+  /**
+   * A (0,0) -> C (4000,0) is wall AC (or C -> A); wall AB runs from A to B (4000,10) and carries a door at offset 1000
+   * (width 900, hinge start, swing left), a wall switch at offset 2500 (left face), the T-node T at offset 1500 of a
+   * stem down to (1500,2000) and a polygon zone vertex at offset 1000 of its right face. Dragging B onto C makes AB a
+   * twin of AC.
+   */
+  function twins(reversed: boolean): Level {
+    let l: Level = {
+      ...empty(),
+      nodes: [
+        { id: 'A', x: 0, y: 0 }, { id: 'C', x: 4000, y: 0 }, { id: 'B', x: 4000, y: 10 },
+        { id: 'T', x: 1500, y: 3.75, host: { wallId: 'AB', offset: 1500 } }, { id: 'D', x: 1500, y: 2000 },
+      ],
+      // AB first: the wall that stays is the one the drag did not re-point, whatever the order.
+      walls: [wallOf('AB', 'A', 'B'), reversed ? wallOf('AC', 'C', 'A') : wallOf('AC', 'A', 'C'), wallOf('S', 'T', 'D')],
+    };
+    l = finalize(l);
+    l = addOpening(l, 'AB', 'door', 1450, 900).level;
+    l = addDevice(l, deviceDefaults('wall_switch', 'wall'), { mode: 'wall', wallId: 'AB', side: 'left', offset: 2500 }, 'S').level;
+    l = addPolygonZone(l, [
+      { kind: 'wall', wallId: 'AB', offset: 1000, side: 'right', x: 0, y: 0 }, { kind: 'free', x: 2000, y: 1500 }, { kind: 'free', x: 500, y: 1500 },
+    ], 'Z').level;
+    return mergeNodes(moveNode(l, 'B', { x: 4000, y: 0 }), 'B', 'C');
+  }
+
+  it('B dropped on C: one wall A-C keeps the twin\'s door, device and T-node at their places (same direction)', () => {
+    const out = twins(false);
+    expect(out.walls.map(w => w.id).sort()).toEqual(['AC', 'S']);
+    expect(out.openings).toHaveLength(1);
+    expect(out.openings[0]).toMatchObject({ wallId: 'AC', hinge: 'start', swing: 'left', invalid: false });
+    expect(out.openings[0].offset).toBeCloseTo(1000, 6);
+    expect(out.devices[0].placement).toMatchObject({ mode: 'wall', wallId: 'AC', side: 'left' });
+    expect(out.devices[0].placement.mode === 'wall' && out.devices[0].placement.offset).toBeCloseTo(2500, 6);
+    expect(out.nodes.find(n => n.id === 'T')!.host).toMatchObject({ wallId: 'AC' });
+    expect(nodePos(out, 'T').x).toBeCloseTo(1500, 6);
+    const z = out.zones[0];
+    expect(z.invalid).toBe(false);
+    expect(z.shape.kind === 'polygon' && z.shape.vertices[0]).toMatchObject({ kind: 'wall', wallId: 'AC', offset: 1000, side: 'right', x: 1000, y: 50 });
+  });
+
+  it('B dropped on C with the survivor running C -> A: offsets and sides mirrored, places kept', () => {
+    const out = twins(true);
+    expect(out.walls.map(w => w.id).sort()).toEqual(['AC', 'S']);
+    expect(out.openings[0]).toMatchObject({ wallId: 'AC', hinge: 'end', swing: 'right', invalid: false });
+    expect(out.openings[0].offset).toBeCloseTo(4000 - 1000 - 900, 6);
+    expect(out.devices[0].placement).toMatchObject({ mode: 'wall', wallId: 'AC', side: 'right' });
+    expect(out.devices[0].placement.mode === 'wall' && out.devices[0].placement.offset).toBeCloseTo(1500, 6);
+    expect(out.nodes.find(n => n.id === 'T')!.host).toMatchObject({ wallId: 'AC' });
+    expect(nodePos(out, 'T').x).toBeCloseTo(1500, 6);
+    const z = out.zones[0];
+    expect(z.invalid).toBe(false);
+    expect(z.shape.kind === 'polygon' && z.shape.vertices[0]).toMatchObject({ kind: 'wall', wallId: 'AC', offset: 3000, side: 'left', x: 1000, y: 50 });
+  });
+
+  it('addWallSegment refuses a wall between two nodes a wall already joins (either direction)', () => {
+    const l = addBox(empty(), { x: 0, y: 0 }, { x: 3000, y: 4000 }, part100, 'axis');
+    const w = l.walls[0];
+    for (const [from, to] of [[w.a, w.b], [w.b, w.a]]) {
+      const r = addWallSegment(l, { kind: 'node', nodeId: from }, { kind: 'node', nodeId: to }, part100);
+      expect(r).toEqual({ level: l, wallId: null, endNodeId: null });
+    }
   });
 });
 

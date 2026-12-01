@@ -4,7 +4,7 @@ import {
   type Side, type Wall,
 } from '../model/types';
 import { add, cross, dist, dot, perpLeft, scale, sub } from './vec';
-import { fromRing, toPoly, wallCorners, wallFrame } from './walls';
+import { fromRing, snapRing, toPoly, wallCorners, wallFrame } from './walls';
 import {
   FAN_STEP_DEG, lineOfSightObstacles, obstaclesWithin, visibilityPolygon, type Medium, type Segment,
 } from './visibility';
@@ -306,12 +306,6 @@ export function sightOrigin(level: Level, d: Device, obstacles: Segment[]): Pt |
 
 /** The fan's chords lie inside its radius by up to cos(step / 2): this factor makes the visibility polygon cover the cone. */
 const FAN_COVER = 1 / Math.cos((FAN_STEP_DEG / 2) * (Math.PI / 180));
-
-/**
- * A ring rounded to 1e-3 mm. The cone's apex lies on the visibility polygon's edge (the host face), and float noise
- * there (2899.999999999999 against 2900) makes polygon-clipping fail with "Unable to complete output ring".
- */
-const snapRing = (ring: Pt[]): Pt[] => ring.map(p => ({ x: Math.round(p.x * 1e3) / 1e3, y: Math.round(p.y * 1e3) / 1e3 }));
 
 /**
  * Cone clipped to what the device sees from its probe point (pt + face normal for wall devices, so sight never
