@@ -2596,21 +2596,19 @@ class RuleEngine:
                     rule.last["error"] = rule.failed
                 rule.failed = None
 
-    def _boiler_unsent(self, rule: _Rule, value: "str | None") -> None:
-        """A taken press that sends nothing gives up the older commands it contradicts, so no later relay event (also
-        an attribute update) sends them again (review-fixes-a B1). `value`: a set to the state the relay reads, which
-        drops the rule's waiting arbitrated command and a command of the other state; None: auto, deciding anew. Either
-        drops a failed button command with its command (the entry keeps why it did not get through)."""
+    def _boiler_unsent(self, rule: _Rule) -> None:
+        """A taken press that sends nothing (a set to the state the relay reads, or auto entered from manual) gives up
+        the older commands it contradicts, so no later relay event (also an attribute update) sends them again
+        (review-fixes-a B1): the rule's waiting arbitrated command and a failed button command (the entry keeps why
+        it did not get through); its command no longer counts as sent, so auto sends what it wants."""
         b = rule.boiler
         assert b is not None and b.relay is not None
-        if value is not None:
-            self._give_up(b.relay, rule.key)
-            if b.cmd != value:
-                b.cmd = None
+        self._give_up(b.relay, rule.key)
+        b.cmd = None
         if rule.failed is not None:
             if rule.last is not None:
                 rule.last["error"] = rule.failed
-            rule.failed = b.cmd = None
+            rule.failed = None
 
     def _boiler_wake(self, key: Key, b: Boiler) -> None:
         rule = self._rules.get(key)
@@ -2751,8 +2749,8 @@ class RuleEngine:
             b.see(relay, self._now())  # a wall switch over the relay: the change behind this intent is no take-over
             if do is not None:
                 self._boiler_send(rule, do, why)  # it replaces whatever still waited
-            else:
-                self._boiler_unsent(rule, intent.get("value") if intent.get("action") == "set" else None)
+            elif was != "auto" or b.mode != "auto":  # auto while auto keeps auto's own waiting on and safety off
+                self._boiler_unsent(rule)
             if b.mode != was:
                 self._rule_event(rule, b.mode)
             dirty.add(key)

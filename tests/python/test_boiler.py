@@ -1531,3 +1531,81 @@ def test_b2_relay_back_off_from_no_data_before_the_grid_reports_holds_the_limit_
     assert w.b()["phase"] == "waiting" and w.calls == []
     w.advance(t + 15)
     assert w.calls == [ON] and w.b()["phase"] == "heating"
+
+
+# --- 0.30.1 review fixes, fix round 1 ------------------------------------------------------------------------
+
+REBOUND = dev("b", "equipment", "Boiler", controllable=True, control="switch.relay2", power="sensor.bp")
+
+
+def test_b3_a_rebind_inside_the_grace_stops_the_old_boilers_timer():
+    """B3: a rebind leaves the rule's sig as it was, so only the boiler load stops the old boiler's timer."""
+    w = loaded(switch__relay2="off")
+    w.press("auto")
+    w.set("switch.relay", "on", own=True)
+    assert w.pending()  # the 60 s grace and the settle ticks
+    w.engine.load_plans([boiler_plan(devices=[REBOUND, BUTTON, WALL])])
+    assert w.calls == [ON, OFF] and w.b()["mode"] == "manual" and not w.pending()
+
+
+def test_b1_an_auto_press_after_a_failed_button_on_switches_on():
+    """B1: the failed ON is given up with its command, so auto sends its own ON at once."""
+    w = loaded()
+    w.fail.add("switch.relay")
+    w.press("set", "on")
+    w.fail.discard("switch.relay")
+    w.press("auto")
+    assert w.calls == [ON, ON] and w.b()["phase"] == "heating" and w.b()["until"] == 1060000
+
+
+def test_b1_a_set_off_drops_a_lost_auto_on_so_auto_switches_on_again():
+    """B1: auto's ON is accepted but lost (the relay reads off), the person presses OFF (nothing sent), then auto."""
+    w = loaded()
+    w.press("auto")
+    assert w.calls == [ON]
+    w.press("set", "off")
+    w.press("auto")
+    assert w.calls == [ON, ON] and w.b()["phase"] == "heating"
+
+
+@pytest.mark.parametrize("fail", ["service failed", "target unavailable"])
+def test_b1_an_auto_press_from_manual_drops_a_waiting_heating_done_off(fail):
+    """B1 (every taken press): the arbitrated "heating done" OFF waits for the relay; the person presses auto: a relay
+    event (an attribute update too) must not send that OFF in auto (an off / on blip)."""
+    w = heating()
+    w.set("sensor.grid", "500", W)
+    if fail == "service failed":
+        w.fail.add("switch.relay")
+    else:
+        w.set("switch.relay", "unavailable")
+    w.set("sensor.bp", "0", W)  # heating done: OFF
+    assert w.calls == [OFF] and w.b()["mode"] == "manual" and w.engine.snapshot("p")["r"]["reason"] == fail
+    w.fail.discard("switch.relay")
+    w.press("auto")
+    w.set("sensor.bp", "1380", W)  # the thermostat calls for heat again
+    w.set("switch.relay", "on", {"linkquality": 90})  # an attribute update, or back from no data
+    assert w.calls == [OFF] and w.b()["mode"] == "auto"
+    w.advance(w.t + 120)
+    assert w.calls == [OFF] and w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
+
+
+def test_b1_an_auto_press_while_auto_keeps_autos_waiting_on():
+    w = loaded(switch__relay="unavailable")
+    w.press("auto")
+    w.press("auto")
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [ON] and t["status"] == "error" and t["reason"] == "target unavailable"
+    w.set("switch.relay", "off")
+    assert w.calls == [ON, ON] and w.b()["mode"] == "auto"
+
+
+def test_b1_an_auto_press_while_auto_keeps_a_waiting_safety_off():
+    w = heating()
+    w.fail.add("switch.relay")
+    w.set("sensor.grid", "unavailable")  # blackout: the safety OFF fails and waits
+    w.fail.discard("switch.relay")
+    w.press("auto")
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [OFF] and t["status"] == "error" and t["reason"] == "service failed"
+    w.set("switch.relay", "on", {"linkquality": 90})
+    assert w.calls == [OFF, OFF] and w.b()["phase"] == "blackout"
