@@ -20,6 +20,9 @@ class FakeHass:
         self.http = types.SimpleNamespace(async_register_static_paths=self._static)
         self.static = []
 
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
     async def _static(self, paths) -> None:
         self.static.extend(paths)
 
@@ -35,6 +38,7 @@ def _module(name: str, **attrs) -> types.ModuleType:
 def setup_module(monkeypatch):
     """Import __init__.py as a package with Home Assistant and the HA-bound submodules stubbed."""
     panels = []
+    extra_js = []
 
     async def register_panel(hass, **kwargs) -> None:
         panels.append(kwargs)
@@ -61,7 +65,12 @@ def setup_module(monkeypatch):
             if LiveRuntime.stop_error is not None:
                 raise LiveRuntime.stop_error
 
-    frontend = _module("homeassistant.components.frontend", async_remove_panel=lambda hass, path: None)
+    frontend = _module(
+        "homeassistant.components.frontend",
+        async_remove_panel=lambda hass, path: None,
+        add_extra_js_url=lambda hass, url: extra_js.append(("add", url)),
+        remove_extra_js_url=lambda hass, url: extra_js.append(("remove", url)),
+    )
     panel_custom = _module("homeassistant.components.panel_custom", async_register_panel=register_panel)
     stubs = {
         "homeassistant": _module("homeassistant"),
@@ -85,6 +94,7 @@ def setup_module(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, NAME, module)
     spec.loader.exec_module(module)
+    module.extra_js = extra_js
     yield module, panels
     for name in [m for m in sys.modules if m.startswith(f"{NAME}.")]:
         sys.modules.pop(name, None)
@@ -119,3 +129,40 @@ def test_a_runtime_that_failed_to_start_is_stopped_without_saving(setup_module, 
     assert any(r.exc_info and "runtime start failed" in str(r.exc_info[1]) for r in caplog.records)
     if stop_error is not None:
         assert any(r.exc_info and "stop failed too" in str(r.exc_info[1]) for r in caplog.records)
+
+
+def _with_bundle(module, tmp_path, present: bool):
+    if present:
+        (tmp_path / "plan-studio-cards.js").write_bytes(b"console.log(1)")
+    module.FRONTEND_DIR = tmp_path
+
+
+def test_cards_bundle_is_added_once_and_removed_at_unload(setup_module, tmp_path):
+    module, panels = setup_module
+    _with_bundle(module, tmp_path, True)
+    hass = FakeHass()
+    asyncio.run(module.async_setup_entry(hass, None))
+    asyncio.run(module.async_setup_entry(hass, None))  # a second setup without an unload adds nothing
+    adds = [u for kind, u in module.extra_js if kind == "add"]
+    assert len(adds) == 1
+    assert adds[0].startswith("/plan_studio_static/plan-studio-cards.js?v=")
+    asyncio.run(module.async_unload_entry(hass, None))
+    assert module.extra_js[-1] == ("remove", adds[0])
+    asyncio.run(module.async_setup_entry(hass, None))  # reload: added again, once
+    assert [k for k, _ in module.extra_js] == ["add", "remove", "add"]
+    asyncio.run(module.async_unload_entry(hass, None))
+    asyncio.run(module.async_unload_entry(hass, None))  # nothing left to remove
+    assert [k for k, _ in module.extra_js] == ["add", "remove", "add", "remove"]
+
+
+def test_a_missing_cards_bundle_warns_once_and_does_not_fail_the_setup(setup_module, tmp_path, caplog):
+    module, panels = setup_module
+    _with_bundle(module, tmp_path, False)
+    hass = FakeHass()
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(module.async_setup_entry(hass, None)) is True
+    assert module.extra_js == []
+    assert [p["frontend_url_path"] for p in panels] == ["plan-studio"]
+    assert sum("plan-studio-cards.js" in r.getMessage() for r in caplog.records) == 1
+    assert asyncio.run(module.async_unload_entry(hass, None)) is True
+    assert module.extra_js == []

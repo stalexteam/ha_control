@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from .const import DOMAIN
 from .power import POSITIONS
 from .repo import RevisionConflict, validate_revision
+from .view import plan_summaries, subscribe_view
 
 
 def _store(hass: HomeAssistant):
@@ -42,6 +43,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_power_subscribe)
     websocket_api.async_register_command(hass, ws_power_set_position)
     websocket_api.async_register_command(hass, ws_readings_get)
+    websocket_api.async_register_command(hass, ws_view_plans)
+    websocket_api.async_register_command(hass, ws_view_subscribe)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "plan_studio/info"})
@@ -126,7 +129,6 @@ async def ws_delete(hass, connection, msg):
 @websocket_api.websocket_command(
     {vol.Required("type"): "plan_studio/containers/subscribe", vol.Required("plan_id"): str}
 )
-@websocket_api.require_admin
 @callback
 def ws_containers_subscribe(hass, connection, msg):
     """Stream container state and events of one plan: a full snapshot first, then changes.
@@ -154,7 +156,6 @@ def ws_containers_subscribe(hass, connection, msg):
 @websocket_api.websocket_command(
     {vol.Required("type"): "plan_studio/rules/subscribe", vol.Required("plan_id"): str}
 )
-@websocket_api.require_admin
 @callback
 def ws_rules_subscribe(hass, connection, msg):
     """Stream the live trace of one plan's rules: a full snapshot first, then changed rules.
@@ -180,7 +181,6 @@ def ws_rules_subscribe(hass, connection, msg):
 @websocket_api.websocket_command(
     {vol.Required("type"): "plan_studio/virtual/subscribe", vol.Required("plan_id"): str}
 )
-@websocket_api.require_admin
 @callback
 def ws_virtual_subscribe(hass, connection, msg):
     """Stream the states of one plan's virtual switches: every event is the whole map {"states": {device id: "on" |
@@ -258,3 +258,31 @@ def ws_power_set_position(hass, connection, msg):
         return
     live.power.set_position(msg["plan_id"], msg["block_id"], msg["position"])
     connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "plan_studio/view/plans"})
+@callback
+def ws_view_plans(hass, connection, msg):
+    """The readable plans {id, name} in store order, for the dashboard card's plan picker. Open to every user."""
+    connection.send_result(msg["id"], {"plans": plan_summaries(_store(hass).plans())})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "plan_studio/view/subscribe", vol.Optional("plan_id"): str}
+)
+@callback
+def ws_view_subscribe(hass, connection, msg):
+    """Stream the card view of a plan: {"plan": view | null, "version": manifest version}, first at once, then after
+    every save / delete that concerns it. Without plan_id it follows the first plan of the store; a missing plan gives
+    null (the card recovers when the plan appears). Open to every user; the view holds no power, no rule configuration.
+
+    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    """
+    version = hass.data[DOMAIN]["manifest_version"]
+
+    @callback
+    def forward(view) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], {"plan": view, "version": version}))
+
+    connection.send_result(msg["id"])
+    connection.subscriptions[msg["id"]] = subscribe_view(_store(hass), msg.get("plan_id"), forward)

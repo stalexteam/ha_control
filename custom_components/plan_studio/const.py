@@ -4,6 +4,7 @@ DOMAIN = "plan_studio"
 PANEL_URL_PATH = "plan-studio"
 STATIC_URL = "/plan_studio_static"
 PANEL_JS = "plan-studio-panel.js"
+CARDS_JS = "plan-studio-cards.js"
 STORAGE_KEY = "plan_studio.plans"
 STORAGE_VERSION = 1
 # The v0.4 runtime store; kept only so the start can remove it.

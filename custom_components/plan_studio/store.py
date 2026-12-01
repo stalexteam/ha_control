@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -21,6 +22,7 @@ class PlanStore:
         # One save or delete at a time, from the change to the end of its write: a failed write then rolls back only its
         # own change (an overlapping save would be undone in memory while its write reached the disk).
         self._lock = asyncio.Lock()
+        self._listeners: list[Callable[[str], None]] = []
 
     async def async_load(self) -> None:
         self._repo = PlanRepo(await self._store.async_load())
@@ -48,6 +50,7 @@ class PlanStore:
             snapshot = self._repo.snapshot()
             revision = self._repo.save(plan, expected_revision, force)
             await self._persist(snapshot)
+            self._notify(plan["id"])
             return revision
 
     async def async_delete(self, plan_id: str) -> bool:
@@ -56,6 +59,7 @@ class PlanStore:
             deleted = self._repo.delete(plan_id)
             if deleted:
                 await self._persist(snapshot)
+                self._notify(plan_id)
             return deleted
 
     async def _persist(self, snapshot: dict) -> None:
@@ -65,3 +69,22 @@ class PlanStore:
         except Exception:
             self._repo.restore(snapshot)
             raise
+
+    def subscribe(self, cb: Callable[[str], None]) -> Callable[[], None]:
+        """Call `cb(plan_id)` after every successful save and after every delete that removed a plan (after the write:
+        a failed write calls nothing). A failing listener is logged and does not fail the save or the other listeners.
+        Returns the function that removes the listener."""
+        self._listeners.append(cb)
+
+        def unsubscribe() -> None:
+            if cb in self._listeners:
+                self._listeners.remove(cb)
+
+        return unsubscribe
+
+    def _notify(self, plan_id: str) -> None:
+        for cb in list(self._listeners):
+            try:
+                cb(plan_id)
+            except Exception:  # noqa: BLE001 - a listener must not fail the save that already reached the disk
+                _LOGGER.exception("plan store listener failed")

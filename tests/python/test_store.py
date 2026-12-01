@@ -195,3 +195,61 @@ def test_unreadable_plan_is_kept_aside_and_written_back_unchanged(store_module, 
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "kept aside" in r.getMessage()]
     assert sorted(w.args[0] for w in warnings) == ["bad", "junk"]  # once per plan, at load
     assert "Future" not in caplog.text  # no plan contents in the log
+
+
+def test_listeners_after_save_and_delete(store_module):
+    store = store_module.PlanStore(None)
+    calls = []
+    unsub = store.subscribe(calls.append)
+
+    async def run() -> None:
+        await store.async_load()
+        await store.async_save(_plan("A"), None)
+        assert calls == ["p1"]
+        assert await store.async_delete("missing") is False
+        assert calls == ["p1"]
+        assert await store.async_delete("p1") is True
+        assert calls == ["p1", "p1"]
+        unsub()
+        await store.async_save(_plan("A"), None)
+        assert calls == ["p1", "p1"]
+
+    asyncio.run(run())
+
+
+def test_no_listener_call_after_a_failed_write(store_module):
+    store = store_module.PlanStore(None)
+    calls = []
+    store.subscribe(calls.append)
+
+    async def run() -> None:
+        await store.async_load()
+        rev = await store.async_save(_plan("A"), None)
+        calls.clear()
+        store._store.fail = True
+        with pytest.raises(OSError):
+            await store.async_save(_plan("B"), rev)
+        with pytest.raises(OSError):
+            await store.async_delete("p1")
+        assert calls == []
+
+    asyncio.run(run())
+
+
+def test_a_raising_listener_is_logged_and_does_not_stop_the_others(store_module, caplog):
+    store = store_module.PlanStore(None)
+    calls = []
+
+    def bad(pid):
+        raise RuntimeError("listener boom")
+
+    store.subscribe(bad)
+    store.subscribe(calls.append)
+
+    async def run() -> None:
+        await store.async_load()
+        assert await store.async_save(_plan("A"), None) == 1
+
+    asyncio.run(run())
+    assert calls == ["p1"]
+    assert "plan store listener failed" in caplog.text

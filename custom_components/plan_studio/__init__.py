@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import websocket_api as ps_ws
-from .const import DOMAIN, PANEL_JS, PANEL_URL_PATH, STATIC_URL
+from .const import CARDS_JS, DOMAIN, PANEL_JS, PANEL_URL_PATH, STATIC_URL
 from .live import LiveRuntime
 from .store import PlanStore
 
@@ -27,6 +27,16 @@ def _versions() -> tuple[str, str]:
     manifest = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
     digest = hashlib.sha256((FRONTEND_DIR / PANEL_JS).read_bytes()).hexdigest()[:8]
     return manifest["version"], f"{manifest['version']}-{digest}"
+
+
+def _cards_token() -> str | None:
+    """The cache-busting token of the cards bundle (manifest version plus 8 hex of its sha256), or None when the bundle
+    file is missing."""
+    path = FRONTEND_DIR / CARDS_JS
+    if not path.is_file():
+        return None
+    manifest = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
+    return f"{manifest['version']}-{hashlib.sha256(path.read_bytes()).hexdigest()[:8]}"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -59,6 +69,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         data["static_registered"] = True
 
+    if "cards_url" not in data:
+        token = await hass.async_add_executor_job(_cards_token)
+        if token is None:
+            # Not an error: the panel works without the dashboard cards.
+            _LOGGER.warning("the dashboard cards bundle %s is missing; the cards are not registered", CARDS_JS)
+        else:
+            data["cards_url"] = f"{STATIC_URL}/{CARDS_JS}?v={token}"
+            frontend.add_extra_js_url(hass, data["cards_url"])
+
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name="plan-studio-panel",
@@ -74,6 +93,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
+    cards_url = hass.data.get(DOMAIN, {}).pop("cards_url", None)
+    if cards_url is not None:
+        frontend.remove_extra_js_url(hass, cards_url)
     live = hass.data.get(DOMAIN, {}).pop("live", None)
     if live is not None:
         await live.async_stop()
