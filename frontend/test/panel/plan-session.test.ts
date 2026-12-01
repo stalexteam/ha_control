@@ -80,6 +80,21 @@ describe('save as new (P2)', () => {
     expect(stored().find(p => p.id === copy.id)!.rules!.map(r => r.enabled)).toEqual([false, false]);
   });
 
+  it('the notice also shows in the Automation step, where the copy is saved from', async () => {
+    seed(plan('First', 1, [rule('r1', 'Kitchen light')]));
+    const el = await mount();
+    await drawBox(el);
+    await press(el, '.top button[data-mode="automation"]');
+    simulateForeignSave();
+    await pressSave(el);
+    expect(el.save.state).toBe('conflict');
+    $<HTMLButtonElement>(el, '[data-action="save-as-new"]').click();
+    await vi.waitFor(() => expect(el.save.state).toBe('saved'));
+    await el.updateComplete;
+    expect(el.mode).toBe('automation');
+    expect($(el, '.props [data-notice="session"]').textContent!.trim()).toBe('Rules are disabled in the copy.');
+  });
+
   it('a copy without rules gets no notice', async () => {
     seed(plan('First', 1));
     const el = await mount();
@@ -143,6 +158,61 @@ describe('orphan drafts (P3)', () => {
     const again = await mount();
     await new Promise(r => setTimeout(r, 50));
     expect(again.shadowRoot!.querySelector('.dialog')).toBeNull();
+  });
+
+  /** Escape on the restore prompt of the orphan draft: the banner stays. */
+  async function toBanner(el: PlanStudioPanel): Promise<void> {
+    await vi.waitFor(() => expect(el.shadowRoot!.querySelector('[data-action="restore"]')).not.toBeNull());
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.draft-banner')).not.toBeNull();
+  }
+
+  it('Restore and Discard of the orphan wait while the open plan saves', async () => {
+    const { home, newId } = await leaveNewPlan();
+    const { hass, hold } = gatedHass();
+    const el = await mount(hass);
+    await toBanner(el);
+    await drawBox(el); // the open plan is dirty
+    const release = hold('plan_studio/plans/save');
+    $<HTMLButtonElement>(el, 'button[data-action="save"]').click();
+    await el.updateComplete;
+    expect(el.save.state).toBe('saving');
+    await press(el, '.draft-banner [data-action="banner-restore"]');
+    await press(el, '.draft-banner [data-action="banner-discard"]');
+    el.session.restoreDraft(el.pendingDraft!);
+    el.session.discardDraft(el.pendingDraft!);
+    expect(el.plan!.id).toBe(home.id);
+    expect(el.pendingDraft?.planId).toBe(newId);
+    expect(draftKeys()).toContain(`plan_studio.draft.${newId}`);
+    release();
+    await vi.waitFor(() => expect(el.save.state).toBe('saved'));
+    await el.updateComplete;
+    expect(el.save.baseRevision).toBe(2);
+    expect(localStorage.getItem('plan_studio.lastPlanId')).toBe(home.id);
+    // Once the save landed, Restore opens the orphan as an unsaved plan.
+    await press(el, '.draft-banner [data-action="banner-restore"]');
+    expect(el.plan!.id).toBe(newId);
+    expect(el.save.baseRevision).toBeNull();
+    expect(el.session.savedRules).toEqual([]);
+  });
+
+  it('a Restore of the orphan while another plan is fetched is refused (the fetch would undo it)', async () => {
+    const [home, other] = seed(plan('Home', 1), plan('Other', 2));
+    const orphan = { ...emptyPlan('Garage'), id: 'ORPH' };
+    localStorage.setItem('plan_studio.draft.ORPH', JSON.stringify({ planId: 'ORPH', baseRevision: null, plan: orphan, savedAt: Date.now() }));
+    const { hass, hold } = gatedHass();
+    const el = await mount(hass);
+    expect(el.plan!.id).toBe(home.id);
+    await toBanner(el);
+    const release = hold('plan_studio/plans/get');
+    await pickPlan(el, other.id);
+    await press(el, '.draft-banner [data-action="banner-restore"]');
+    el.session.restoreDraft(el.pendingDraft!);
+    expect(el.plan!.id).toBe(home.id);
+    release();
+    await vi.waitFor(() => expect(el.plan!.id).toBe(other.id));
+    expect(localStorage.getItem('plan_studio.draft.ORPH')).not.toBeNull(); // still offered at the next load
   });
 
   it('Escape leaves a banner naming the orphan plan', async () => {

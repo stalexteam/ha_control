@@ -965,7 +965,7 @@ export class PlanStudioPanel extends LitElement {
           </svg>
           ${power ? this.renderHint(now) : nothing}
           ${this.pendingDraft && this.dialog?.kind !== 'restore' ? renderDraftBanner({
-            savedAt: this.pendingDraft.savedAt,
+            savedAt: this.pendingDraft.savedAt, busy: this.session.busy(),
             ...(this.pendingDraft.planId === this.plan.id ? {} : { orphanName: this.pendingDraft.plan.name }),
             onRestore: () => this.session.restoreDraft(this.pendingDraft!), onDiscard: () => this.session.discardDraft(this.pendingDraft!),
           }) : nothing}

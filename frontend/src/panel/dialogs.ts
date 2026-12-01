@@ -19,6 +19,8 @@ export interface RestoreOpts {
   savedAt: number;
   /** The name of the draft's plan when it is not the open one (a plan the server does not have). */
   orphanName?: string;
+  /** A save, a delete or a plan fetch is running: Restore and Discard wait. */
+  busy?: boolean;
   onRestore(): void;
   onDiscard(): void;
 }
@@ -33,8 +35,8 @@ export function renderDraftBanner(o: RestoreOpts): TemplateResult {
     <div class="draft-banner" role="status">
       <span>${o.orphanName === undefined ? t('draft.banner').replace('{time}', formatTime(o.savedAt))
         : t('draft.orphanBanner').replace('{time}', formatTime(o.savedAt)).replace('{name}', () => o.orphanName!)}</span>
-      <button class="btn primary" data-action="banner-restore" @click=${o.onRestore}>${t('draft.restore')}</button>
-      <button class="btn" data-action="banner-discard" @click=${o.onDiscard}>${t('draft.discard')}</button>
+      <button class="btn primary" data-action="banner-restore" ?disabled=${o.busy ?? false} @click=${o.onRestore}>${t('draft.restore')}</button>
+      <button class="btn" data-action="banner-discard" ?disabled=${o.busy ?? false} @click=${o.onDiscard}>${t('draft.discard')}</button>
     </div>`;
 }
 

@@ -225,8 +225,10 @@ export class PlanSession {
   /**
    * Opens the draft's plan with the draft's edits. A draft of another plan (one the server does not have) opens as that
    * unsaved plan: the open plan's pending draft is written first, and nothing of the open plan's save state is kept.
+   * Refused while busy: a running save would land on the restored plan, a running fetch would replace it.
    */
   restoreDraft(d: Draft): void {
+    if (this.busy()) return;
     this.h.pendingDraft = null;
     this.closeDialog('restore');
     if (d.planId !== this.h.plan?.id) {
@@ -239,7 +241,9 @@ export class PlanSession {
     this.h.save.markDirty(); // the next save goes through the normal revision / conflict flow
   }
 
+  /** Drops the draft (refused while busy, like restoreDraft). */
   discardDraft(d: Draft): void {
+    if (this.busy()) return;
     this.h.pendingDraft = null;
     this.closeDialog('restore');
     this.h.drafts.clear(d.planId);

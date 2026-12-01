@@ -1,4 +1,4 @@
-import { html, type TemplateResult } from 'lit';
+import { html, nothing, type TemplateResult } from 'lit';
 import type { Level } from '../model/types';
 import { renderEquipmentProps } from './device-props';
 import { renderProps } from './props-panel';
@@ -42,7 +42,9 @@ function bindingSide(h: PlanStudioPanel, level: Level): TemplateResult {
 export function renderSide(h: PlanStudioPanel, level: Level): TemplateResult {
   if (h.mode === 'binding') return bindingSide(h, level);
   if (h.mode === 'automation') {
-    return html`<div class="props">${renderRulesPanel({
+    return html`<div class="props">
+      ${h.notice ? html`<p class="warn" data-notice="session" role="alert">${h.notice}</p>` : nothing}
+      ${renderRulesPanel({
       level, rules: h.rules, saved: id => h.session.savedRules.find(r => r.id === id), selection: h.selection, trace: id => h.rulesFeed.trace(id), live: h.rulesFeed.ready,
       feedError: h.rulesFeed.error, onEdit: id => h.openRuleDialog('condition', id), onDelete: id => { h.dialog = { kind: 'delete-rule', id }; },
     })}</div>`;
