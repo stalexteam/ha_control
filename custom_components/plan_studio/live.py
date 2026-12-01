@@ -167,6 +167,7 @@ class LiveRuntime:
             on_pauses=self._save_pauses,
             on_motion_modes=self._save_motion_modes,
             reports=lambda eid: (self.readings.last(eid), self.readings.period(eid)),
+            reported=self._reported,
         )
         self.reload()
 
@@ -283,7 +284,30 @@ class LiveRuntime:
 
     @callback
     def _on_report(self, event: Event) -> None:
-        self._report(event.data["entity_id"], event.data["new_state"])
+        """A repeated report of the same state: the statistics, then the rules (a Light motion control rule's motion
+        sensor that keeps reporting is not silent, owner decisions §5); never the containers or the power hub."""
+        entity_id = event.data["entity_id"]
+        self._report(entity_id, event.data["new_state"])
+        if self._stopped:
+            return
+        try:
+            self.engine.handle_report(entity_id)
+        except Exception:  # noqa: BLE001 - a rule bug must not stop the tracking
+            _LOGGER.exception("rule report failed")
+
+    def _reported(self, entity_id: str) -> float | None:
+        """The entity's latest report (epoch s) for the rules: the statistics; while they hold none (the entity was
+        not tracked yet: an HA start, an entry reload, a rule saved anew) Home Assistant's last_reported of its
+        current state, which after an HA start is the start; None when Home Assistant does not know it."""
+        last = self.readings.last(entity_id)
+        if last is not None:
+            return last
+        st = self._hass.states.get(entity_id)
+        at = None if st is None else (getattr(st, "last_reported", None) or getattr(st, "last_updated", None))
+        try:
+            return at.timestamp() if at else None
+        except Exception:  # noqa: BLE001 - an odd state object: no report time (never silent)
+            return None
 
     async def async_stop(self) -> None:
         # A power subscription that ends later (its connection closes) retracks; it must not track again.

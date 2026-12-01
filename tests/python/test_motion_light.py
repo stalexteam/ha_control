@@ -47,6 +47,8 @@ E_ON, E_OFF = ("switch", "turn_on", "switch.entrance"), ("switch", "turn_off", "
 VS_ON, VS_OFF = ("virtual", "turn_on", "virtual.vs"), ("virtual", "turn_off", "virtual.vs")
 DAY, NIGHT, DUSK = lux(100), lux(5), lux(30)
 T0 = 1000.0
+SILENT = 600  # s: a motion sensor reading motion with no report for this long is clear (motion_light.SILENT)
+P1 = "binary_sensor.pir1"
 
 
 def ml_rule(rid="m", sensors=("pir1",), daylight=None, min_on=0, off=180, buttons=(), auto_after=0, light="lamp",
@@ -92,15 +94,28 @@ class MWorld(World):
         base.update(states)
         super().__init__(**base)
         self.saved = []
+        # entity id -> epoch s of its latest report (live.py: the reading statistics, else HA's last_reported)
+        self.reports = {}
         self.engine = RuleEngine(self.lookup, lambda: self.t, self.call, self.schedule, changed_at=self.changed.get,
-                                 on_motion_modes=lambda m: self.saved.append(copy.deepcopy(m)))
+                                 on_motion_modes=lambda m: self.saved.append(copy.deepcopy(m)),
+                                 reported=self.reports.get)
+
+    def _reported(self, eid, state):
+        if state is not None and state not in ("unavailable", "unknown"):  # no data is no report (readings.py)
+            self.reports[eid] = self.t
 
     def set(self, eid, state, attrs=None, own=False):
         if state is None:
             self.states.pop(eid, None)
         else:
             self.states[eid] = (state, attrs if attrs is not None else self.states.get(eid, (None, {}))[1])
+        self._reported(eid, state)
         self.engine.handle_state(eid, own=own)
+
+    def report(self, eid):
+        """A repeated report of the entity's unchanged state (HA's state_reported, live.py: readings then the engine)."""
+        self._reported(eid, self.states[eid][0])
+        self.engine.handle_report(eid)
 
     def press(self, container, action, value=None):
         intent = {"action": action} if value is None else {"action": action, "value": value}
@@ -147,6 +162,7 @@ class SWorld(MWorld):
         """One state change of the entity; ctx: it carries Plan Studio's context."""
         old, new = self.states.get(eid), (state, {})
         self.states[eid] = new
+        self._reported(eid, state)
         was = old[0] if old is not None else None
         own = ctx
         if was != state:
@@ -182,6 +198,11 @@ def lit(rules=None, **states):
 
 
 # --- the pure part ---------------------------------------------------------------------
+
+def due(w):
+    """The due times of the armed timers."""
+    return sorted(t[0] for t in w.pending())
+
 
 def make(**raw):
     base = {"light": "lamp", "sensors": ["pir1", "pir2"], "minOn": 0, "buttons": ["btn"], "autoAfter": 0}
@@ -328,7 +349,7 @@ def test_two_sensors_work_as_or():
     w = lit([ml_rule(sensors=("pir1", "pir2"))])
     w.pir("on", 2)
     w.pir("off", 1)
-    assert not w.pending() and w.ml()["motion"] is True
+    assert due(w) == [T0 + SILENT] and w.ml()["motion"] is True  # nothing pending but the sensor's silence
     w.advance(T0 + 600)
     assert w.calls == []
     w.pir("off", 2)
@@ -525,7 +546,7 @@ def test_auto_with_motion_in_daylight_switches_off():
     w.light("off", own=True)
     t = w.tr()
     assert w.calls == [OFF] and t["verdict"] is False and "waiting" not in t["motionLight"]
-    w.advance(T0 + 600)
+    w.advance(T0 + 500)  # within SILENT of the sensor's report: the motion lasts
     assert w.calls == [OFF]
     w.set("sensor.lux", *NIGHT)  # it gets dark while the motion lasts: on at that moment
     assert w.calls == [OFF, ON]
@@ -667,6 +688,8 @@ def test_auto_at_is_hidden_while_motion_lasts():
     w.press("btn", "toggle")  # manual at T0
     w.advance(T0 + 300)
     w.pir("on")
+    w.advance(T0 + 600)
+    w.report(P1)  # the motion lasts: the sensor keeps reporting (no silence)
     w.advance(T0 + 900)  # since + 10 min (T0 + 600) is past, but auto waits for the motion to end
     assert "autoAt" not in w.ml() and w.ml()["mode"] == "manual"
     w.pir("off")
@@ -711,8 +734,10 @@ def test_auto_again_waits_while_motion_lasts():
     w = loaded([ml_rule(buttons=("btn",), auto_after=10)])
     w.press("btn", "toggle")
     w.pir("on")
-    assert not w.pending()
-    w.advance(T0 + 3600)
+    assert due(w) == [T0 + SILENT]  # no auto-return while the motion lasts: the sensor's silence only
+    for k in range(1, 13):
+        w.advance(T0 + 300 * k)
+        w.report(P1)  # the motion lasts: the sensor keeps reporting
     assert w.ml()["mode"] == "manual"
     w.pir("off")
     w.advance(T0 + 4200)
@@ -897,7 +922,7 @@ def test_hand_off_under_motion_waits_for_new_motion():
     w = lit()
     w.light("off")  # by hand while the motion lasts
     t = w.tr()
-    assert w.calls == [] and t["verdict"] is False and not w.pending() and t["motionLight"]["waiting"] is True
+    assert w.calls == [] and t["verdict"] is False and due(w) == [T0 + SILENT] and t["motionLight"]["waiting"] is True
     assert t["motionLight"]["mode"] == "auto"
     assert t["last"] == {"action": "off", "target": "Lamp", "at": T0 * 1000,
                          "reason": "switched off elsewhere: waits for new motion", "sent": False}
@@ -1556,7 +1581,7 @@ def test_sleep_switches_the_light_off_at_once_and_motion_does_nothing():
     assert w.calls == [VS_ON]
     w.sleep("on")
     t = w.tr()
-    assert w.calls == [VS_ON, OFF] and t["verdict"] is False and t["status"] == "ok" and not w.pending()
+    assert w.calls == [VS_ON, OFF] and t["verdict"] is False and t["status"] == "ok" and due(w) == [T0 + SILENT]
     assert t["motionLight"]["blocked"] is True and t["motionLight"]["blocker"]["state"] == "on"
     assert t["last"] == {"action": "off", "target": "Lamp", "at": T0 * 1000, "reason": "blocked"}
     assert "holders" not in t and t["motionLight"]["mode"] == "auto" and w.saved == []
@@ -1570,6 +1595,7 @@ def test_sleep_switches_the_light_off_at_once_and_motion_does_nothing():
     w.pir("on")  # new motion while asleep
     w.advance(T0 + 7200)
     assert w.calls == [VS_ON, OFF] and w.tr()["verdict"] is False and w.ml()["blocked"] is True
+    w.report(P1)  # the motion lasts: the sensor reports again (no silence)
     w.press("rb", "toggle")
     assert w.calls[-1] == VS_OFF
     w.sleep("off")  # sleep ends while the motion lasts, dark: on at once
@@ -1799,7 +1825,8 @@ def test_daylight_switches_the_light_off_at_once():
     assert w.calls == [] and w.tr()["verdict"] is True
     w.advance(T0 + 70)
     t = w.tr()
-    assert w.calls == [OFF] and t["verdict"] is False and t["motionLight"]["dark"] is False and not w.pending()
+    assert w.calls == [OFF] and t["verdict"] is False and t["motionLight"]["dark"] is False
+    assert due(w) == [T0 + 69 + SILENT]  # the sensor's silence only
     assert t["last"] == {"action": "off", "target": "Lamp", "at": (T0 + 70) * 1000, "reason": "daylight"}
     assert w.engine.still_wants(("p", "m"), "light.k", "off")
     w.pir("on")  # the motion continues before the off arrives
@@ -1940,7 +1967,7 @@ def test_a_hand_on_after_a_daylight_off_is_held_as_before():
     w.advance(T0 + 30)
     w.light("on")  # by hand in daylight while the motion lasts: found on, held while the motion lasts
     t = w.tr()
-    assert t["verdict"] is True and t["last"]["reason"] == "found on" and not w.pending()
+    assert t["verdict"] is True and t["last"]["reason"] == "found on" and due(w) == [T0 + SILENT]
     w.advance(T0 + 600)
     w.pir("on")
     assert w.calls == [OFF] and w.tr()["verdict"] is True
@@ -1967,7 +1994,7 @@ def test_the_daylight_off_mark_ends_on_manual_and_on_a_changed_save():
     t = w.tr()
     assert w.calls == [OFF] and t["verdict"] is True and t["last"]["reason"] == "found on"
     w.pir("on")
-    assert w.tr()["verdict"] is True and not w.pending()
+    assert w.tr()["verdict"] is True and due(w) == [T0 + 11 + SILENT]
 
 
 def test_an_off_on_its_way_counts_as_off_when_sleep_ends():
@@ -2108,7 +2135,8 @@ def test_a_neighbour_motion_starts_the_off_delay_and_coming_back_keeps_the_light
     t = w.tr()
     assert w.calls == [] and t["verdict"] is True and t["pending"] == {"to": False, "at": (T0 + 780) * 1000}
     assert t["motionLight"]["left"] == "Motion Entrance" and "present" not in t["motionLight"]
-    assert "holdUntil" not in t["motionLight"] and len(w.pending()) == 1  # the off only: the hold's end is dropped
+    # the off and the neighbour's silence: the hold's end is dropped
+    assert "holdUntil" not in t["motionLight"] and due(w) == [T0 + 780, T0 + 600 + SILENT]
     w.pir("off", 3)
     assert w.tr()["pending"]["at"] == (T0 + 780) * 1000
     w.advance(T0 + 700)
@@ -2184,7 +2212,7 @@ def test_a_departure_while_the_zone_still_reads_motion_starts_the_off_delay_at_t
     w.pir("off")  # the zone's sensor times out
     t = w.tr()
     assert "present" not in t["motionLight"] and t["motionLight"]["left"] == "Motion Entrance"
-    assert t["pending"] == {"to": False, "at": (T0 + 245) * 1000} and len(w.pending()) == 1
+    assert t["pending"] == {"to": False, "at": (T0 + 245) * 1000} and due(w) == [T0 + 245, T0 + 5 + SILENT]
     w.advance(T0 + 70)
     w.pir("off", 3)
     w.advance(T0 + 244)
@@ -2252,6 +2280,9 @@ def test_two_people_zone_motion_while_a_departure_off_delay_runs_keeps_the_light
     w.pir("off", 3)
     w.advance(T0 + 200)
     w.pir("on")  # the other moves in the zone: the off is cancelled
+    for k in range(5, 13):
+        w.advance(T0 + 300 * k)
+        w.report(P1)  # the motion lasts: the sensor keeps reporting
     w.advance(T0 + 3600)
     assert w.calls == [] and "pending" not in w.tr()
     w.pir("off")  # then sits still
@@ -2469,7 +2500,7 @@ def test_a_short_visit_entered_from_a_neighbour_is_not_held():
     w.pir("off")
     t = w.tr()
     assert "present" not in t["motionLight"] and t["motionLight"]["left"] == "Motion Entrance"
-    assert t["pending"] == {"to": False, "at": (T0 + 88) * 1000} and len(w.pending()) == 1
+    assert t["pending"] == {"to": False, "at": (T0 + 88) * 1000} and due(w) == [T0 + 88, T0 - 3 + SILENT]
     w.advance(T0 + 30)
     w.pir("off", 3)
     w.advance(T0 + 87)
@@ -2614,7 +2645,8 @@ def test_a_neighbours_only_save_while_held_keeps_the_hold():
     t = w.tr()
     assert w.calls == [] and t["verdict"] is True and t["last"] == last and "pending" not in t
     assert t["motionLight"]["present"] is True and t["motionLight"]["holdUntil"] == (T0 + HOLD) * 1000
-    assert [n["id"] for n in t["motionLight"]["neighbours"]] == ["pir3", "pir4"] and len(w.pending()) == 1
+    assert [n["id"] for n in t["motionLight"]["neighbours"]] == ["pir3", "pir4"]
+    assert due(w) == [T0 + 100 + SILENT, T0 + HOLD]  # the hold's end and the new neighbour's silence
     assert "binary_sensor.pir4" in w.engine.entity_ids()
     w.advance(T0 + 120)
     w.pir("off", 4)
@@ -2725,3 +2757,277 @@ def test_presence_trace_and_reasons():
     t = w.tr()
     assert w.calls == [ON, OFF] and t["last"]["reason"] == "became false: Motion 1 clear"
     assert "left" not in t["motionLight"] and t["motionLight"]["neighbours"][1]["name"] == "Motion Transit"
+
+
+# --- a silent motion sensor (owner decisions 0.31.0 §5) ----------------------------------------------
+
+
+def test_quiet_table():
+    """Pure: an own motion sensor reading motion whose latest report is SILENT s old is clear, a neighbour no data;
+    only the sensors reading motion are asked for their report; the wake is the earliest next silence."""
+    assert motion_light.SILENT == SILENT
+    asked = []
+
+    def at(stamps):
+        asked.clear()
+
+        def reported(k):
+            asked.append(k)
+            return stamps.get(k)
+
+        return reported
+
+    m = make()  # inputs: pir1, pir2
+    values = [True, False]
+    assert m.quiet(values, at({0: 0.0, 1: 0.0}), SILENT - 1) == SILENT
+    assert values == [True, False] and m.silent == set() and asked == [0]
+    assert m.quiet(values, at({0: 0.0}), SILENT) is None and values == [False, False] and m.silent == {0}
+    values = [True, True]
+    assert m.quiet(values, at({0: 0.0, 1: 100.0}), 650) == 700 and values == [False, True] and m.silent == {0}
+    values = [True, None]
+    assert m.quiet(values, at({}), 10_000) is None and values == [True, None] and m.silent == set()  # no report time
+    m = make(sensors=["pir1"], presence=True, neighbours=["pir3"], daylight={"sensor": "ls", "is": "dark"})
+    values = [False, True, True]  # pir1, the daylight (never a motion sensor), the neighbour
+    assert m.quiet(values, at({1: 0.0, 2: 0.0}), SILENT) is None
+    assert values == [False, True, None] and m.silent == {2} and asked == [2]
+    m = make(sensors=[], presence=True, neighbours=["pir3"])
+    values = [True]
+    assert m.quiet(values, at({0: 0.0}), SILENT) is None and values == [True] and m.silent == set()  # no own sensor
+
+
+def test_the_live_incident_a_sensor_silent_for_10_min_counts_as_clear():
+    """Review focus 5 (live 2026-11-28: Motion Entrance read motion, then sent nothing for 20+ min): 600 s after its
+    latest report the sensor counts as clear and the light goes off the off delay later; a new report of motion
+    (the same state) is motion again."""
+    w = lit()
+    assert due(w) == [T0 + SILENT]  # one wake: the sensor's silence
+    w.advance(T0 + SILENT - 1)
+    assert w.calls == [] and w.ml()["motion"] is True and w.ml()["sensors"][0]["state"] == "on"
+    w.advance(T0 + SILENT)
+    t = w.tr()
+    assert t["motionLight"]["motion"] is False
+    assert t["motionLight"]["sensors"] == [{"id": "pir1", "name": "Motion 1", "state": "silent"}]
+    assert t["inputs"][0] == {"label": "Motion 1", "value": False, "detail": "silent"}
+    assert t["pending"] == {"to": False, "at": (T0 + SILENT + 180) * 1000}
+    assert t["status"] == "ok" and t["unknownInputs"] == 0 and t["verdict"] is True
+    w.advance(T0 + SILENT + 179)
+    assert w.calls == []
+    w.advance(T0 + SILENT + 180)
+    t = w.tr()
+    assert w.calls == [OFF] and t["verdict"] is False and t["last"]["reason"] == "became false: Motion 1 silent"
+    w.light("off", own=True)
+    w.advance(T0 + 1000)
+    w.report(P1)  # the sensor reports motion again
+    t = w.tr()
+    assert w.calls == [OFF, ON] and t["verdict"] is True and t["motionLight"]["sensors"][0]["state"] == "on"
+    assert t["last"]["reason"] == "became true: Motion 1 motion" and due(w) == [T0 + 1000 + SILENT]
+
+
+def test_a_report_of_motion_moves_the_limit():
+    w = lit()
+    w.advance(T0 + 300)
+    w.report(P1)
+    assert due(w) == [T0 + 300 + SILENT]  # re-armed: still one wake
+    w.advance(T0 + 899)
+    assert w.calls == [] and w.ml()["motion"] is True and "pending" not in w.tr()
+    w.advance(T0 + 900)
+    assert w.ml()["sensors"][0]["state"] == "silent" and w.tr()["pending"]["at"] == (T0 + 1080) * 1000
+    w.advance(T0 + 1080)
+    assert w.calls == [OFF]
+
+
+def test_a_sensor_reporting_motion_every_minute_is_never_silent():
+    w = lit()
+    for k in range(1, 61):
+        w.advance(T0 + 60 * k)
+        w.report(P1)
+        assert due(w) == [T0 + 60 * k + SILENT], k
+    t = w.tr()
+    assert w.calls == [] and t["verdict"] is True and t["motionLight"]["sensors"][0]["state"] == "on"
+    assert "pending" not in t
+
+
+def test_after_silence_a_new_report_switches_on_again_only_when_dark():
+    w = lit([ml_rule(daylight=("ls", "dark"))])
+    w.advance(T0 + SILENT)
+    assert w.tr()["pending"]["at"] == (T0 + SILENT + 180) * 1000
+    w.report(P1)  # motion again before the off delay ran out: nothing pending, nothing sent
+    t = w.tr()
+    assert w.calls == [] and "pending" not in t and t["verdict"] is True
+    w.advance(T0 + 2 * SILENT + 180)
+    assert w.calls == [OFF]
+    w.light("off", own=True)
+    w.set("sensor.lux", *DAY)
+    w.advance(T0 + 2000)
+    w.report(P1)
+    t = w.tr()
+    assert w.calls == [OFF] and t["verdict"] is False and t["motionLight"]["motion"] is True  # not dark
+    w.set("sensor.lux", *NIGHT)
+    assert w.calls == [OFF, ON]
+
+
+def test_two_sensors_one_silent_and_one_reporting_motion_is_motion():
+    w = lit([ml_rule(sensors=("pir1", "pir2"))])
+    w.advance(T0 + 500)
+    w.pir("on", 2)
+    w.advance(T0 + SILENT)
+    t = w.tr()
+    assert [s["state"] for s in t["motionLight"]["sensors"]] == ["silent", "on"] and t["motionLight"]["motion"] is True
+    assert "pending" not in t and due(w) == [T0 + 500 + SILENT]
+    w.advance(T0 + 500 + SILENT)
+    t = w.tr()
+    assert [s["state"] for s in t["motionLight"]["sensors"]] == ["silent", "silent"]
+    assert t["pending"]["at"] == (T0 + 500 + SILENT + 180) * 1000
+    w.advance(T0 + 500 + SILENT + 180)
+    assert w.calls == [OFF]
+
+
+def test_a_silent_sensor_reporting_clear_is_a_plain_clear():
+    w = lit()
+    w.advance(T0 + SILENT)
+    assert w.tr()["pending"]["at"] == (T0 + 780) * 1000
+    w.advance(T0 + 650)
+    w.pir("off")
+    t = w.tr()
+    assert t["motionLight"]["sensors"][0]["state"] == "off" and t["pending"]["at"] == (T0 + 780) * 1000
+    assert due(w) == [T0 + 780]  # the off only
+    w.advance(T0 + 780)
+    assert w.calls == [OFF]
+
+
+def test_ha_start_with_a_sensor_reading_motion_counts_from_its_state_at_the_start():
+    """live.py takes HA's last_reported of the state while no report is recorded: after an HA start that is the start.
+    Not silent at once; silent 600 s later when the sensor stays mute."""
+    w = MWorld(light__k="on", binary_sensor__pir1="on")
+    w.reports[P1] = T0  # the restored state's last_reported
+    w.load(boot=True)
+    w.advance(T0 + 30)
+    w.engine.started()
+    t = w.tr()
+    assert w.calls == [] and t["verdict"] is True and t["motionLight"]["sensors"][0]["state"] == "on"
+    assert "pending" not in t and due(w) == [T0 + SILENT]
+    w.advance(T0 + SILENT)
+    assert w.ml()["sensors"][0]["state"] == "silent" and w.tr()["pending"]["at"] == (T0 + 780) * 1000
+    w.advance(T0 + 780)
+    assert w.calls == [OFF]
+
+
+def test_a_save_keeps_counting_from_the_latest_report():
+    for changed in (False, True):
+        w = lit()
+        w.advance(T0 + 300)
+        w.load([ml_rule(off=60 if changed else 180)])  # a changed Save restarts the rule (found on); unchanged keeps it
+        assert due(w) == [T0 + SILENT], changed  # one wake, at the same time
+        assert w.ml()["sensors"][0]["state"] == "on", changed
+        w.advance(T0 + SILENT)
+        off = T0 + SILENT + (60 if changed else 180)
+        assert w.tr()["pending"]["at"] == off * 1000, changed
+        w.advance(off)
+        assert w.calls == [OFF], changed
+
+
+def test_silence_ends_the_zone_motion_as_a_clear_does_for_the_presence_hold():
+    w = lit([ml_rule(**PRESENT)])
+    w.advance(T0 + SILENT)
+    t = w.tr()
+    assert t["motionLight"]["present"] is True and t["motionLight"]["holdUntil"] == (T0 + SILENT + HOLD) * 1000
+    assert "pending" not in t and w.calls == []
+    w.advance(T0 + 700)
+    w.pir("on", 3)  # the neighbour's motion: the person left
+    t = w.tr()
+    assert t["motionLight"]["left"] == "Motion Entrance" and t["pending"]["at"] == (T0 + 880) * 1000
+    w.advance(T0 + 880)
+    assert w.calls == [OFF]
+    w = lit([ml_rule(**PRESENT)])  # a neighbour still reading motion when the silence ends the zone's motion: left
+    w.advance(T0 + 500)
+    w.pir("on", 3)
+    w.advance(T0 + SILENT)
+    t = w.tr()
+    assert t["motionLight"]["left"] == "Motion Entrance" and t["pending"]["at"] == (T0 + 780) * 1000
+    assert "present" not in t["motionLight"]
+
+
+def test_a_silent_neighbour_tells_nothing():
+    """A neighbour reading motion with no report for 600 s is no departure at the zone's motion end (as no data); its
+    next report of motion while held is one (as the first report after no data, 0.28.2)."""
+    w = lit([ml_rule(**PRESENT)])
+    w.advance(T0 + 5)
+    w.pir("on", 3)  # the neighbour reads motion, then goes mute
+    w.advance(T0 + 300)
+    w.report(P1)
+    w.advance(T0 + 5 + SILENT)
+    t = w.tr()
+    assert t["inputs"][1] == {"label": "Motion Entrance", "value": None, "detail": "silent"}
+    assert t["unknownInputs"] == 0 and due(w) == [T0 + 300 + SILENT]
+    w.advance(T0 + 700)
+    w.pir("off")  # the zone's motion ends while the neighbour is silent: held
+    t = w.tr()
+    assert t["motionLight"]["present"] is True and "left" not in t["motionLight"] and "pending" not in t
+    w.advance(T0 + 900)
+    w.report("binary_sensor.pir3")  # the neighbour reports motion again: the person left
+    t = w.tr()
+    assert t["motionLight"]["left"] == "Motion Entrance" and t["pending"]["at"] == (T0 + 1080) * 1000
+
+
+def test_a_rule_without_motion_sensors_has_no_silence():
+    w = loaded([ml_rule(sensors=(), presence=True, neighbours=("pir3",))])
+    w.pir("on", 3)
+    w.advance(T0 + 2 * SILENT)
+    w.report("binary_sensor.pir3")
+    t = w.tr()
+    assert w.pending() == [] and w.calls == [] and t["inputs"][0]["detail"] == "motion"
+
+
+def test_other_rules_reading_the_same_sensor_are_unchanged():
+    w = loaded([ml_rule(), rule("c", ["pir1"], name="Condition", on_true=[("lamp2", "on")], on_false=[("lamp2", "off")])])
+    w.calls.clear()  # the condition rule's start: off
+    w.pir("on")
+    assert sorted(w.calls) == sorted([ON, ON2])
+    w.light("on", own=True)
+    w.set("light.k2", "on", own=True)
+    w.calls.clear()
+    w.advance(T0 + SILENT + 180)
+    assert w.calls == [OFF]
+    t = w.tr("c")
+    assert t["verdict"] is True and t["inputs"][0] == {"label": "Motion 1", "value": True, "detail": "motion"}
+
+
+def test_manual_auto_return_counts_from_the_silence():
+    w = loaded([ml_rule(buttons=("btn",), auto_after=5)])
+    w.pir("on")
+    w.light("on", own=True)
+    w.press("btn", "set", "on")  # manual; the light reads on already: nothing sent
+    w.calls.clear()
+    assert w.ml()["mode"] == "manual" and "autoAt" not in w.ml()  # while the motion lasts
+    w.advance(T0 + SILENT)
+    assert w.ml()["autoAt"] == (T0 + SILENT + 300) * 1000
+    w.advance(T0 + SILENT + 300)
+    t = w.tr()
+    assert t["motionLight"]["mode"] == "auto" and w.calls == [OFF] and t["last"]["reason"] == "back to auto: no motion"
+
+
+def test_unblocked_decides_with_the_silence():
+    for wait, calls in ((300, [OFF, ON]), (SILENT + 10, [OFF])):
+        w = lit([ml_rule(blocker=("vs", "on"))])
+        w.sleep("on")  # blocked: off at once
+        assert w.calls == [OFF], wait
+        w.light("off", own=True)
+        w.advance(T0 + wait)
+        w.sleep("off")  # unblocked: a fresh decision; a silent sensor is no motion
+        assert w.calls == calls and w.ml()["motion"] is (wait < SILENT), wait
+
+
+def test_the_silence_wake_ends_with_disable_delete_and_unload():
+    w = lit()
+    assert due(w) == [T0 + SILENT]
+    w.load([ml_rule(enabled=False)])
+    assert w.pending() == []
+    w = lit()
+    w.load([])
+    assert w.pending() == []
+    w = lit()
+    w.engine.load_plans([], unload=True)
+    assert w.pending() == []
+    w = lit()
+    w.report("light.k")  # a report of an entity read as no motion sensor: nothing
+    assert due(w) == [T0 + SILENT] and w.calls == []

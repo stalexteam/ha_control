@@ -1329,6 +1329,64 @@ def test_motion_restored_auto_waits_for_ha_started(env):
     asyncio.run(go())
 
 
+def _armed(env, delay):
+    return [t for t in env.later if t["on"] and abs(t["delay"] - delay) < 1e-6]
+
+
+def test_a_silent_motion_sensor_counts_from_ha_last_reported_and_its_reports_reach_the_rule(env):
+    """0.31.0 (owner decisions §5): no report recorded yet -> HA's last_reported of the sensor's state is its latest
+    report (the start after an HA start, the real one after an entry reload or a Save); a repeated report of the same
+    state (state_reported) goes to the statistics and then to the rule: the silence moves, and a silent sensor
+    reporting motion is motion again."""
+    async def go():
+        clock = [10_000.0]
+        env.live.time = types.SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+        hass = FakeHass()
+        plain = hass.states.get
+
+        def get(eid):  # the sensor's state as HA holds it: last reported 100 s before the runtime starts
+            st = plain(eid)
+            if st is not None and eid == "binary_sensor.pir":
+                st.last_reported = st.last_updated = datetime.datetime.fromtimestamp(9_900, datetime.timezone.utc)
+            return st
+
+        hass.states.get = get
+        live = await _mstart(env, hass, pir="on")
+        await asyncio.gather(*hass.tasks)
+        assert [c[1] for c in hass.services.calls] == ["turn_on"] and live.readings.last("binary_sensor.pir") is None
+        (wake,) = _armed(env, 500)  # 600 s after HA's last_reported
+        clock[0] = 10_300.0
+        env.reported[-1]["cb"](_ev("binary_sensor.pir", _st("on", 10_300)))  # the same state reported again
+        assert live.readings.last("binary_sensor.pir") == 10_300 and not wake["on"]
+        (wake,) = _armed(env, 600)
+        clock[0] = 10_900.0
+        wake["on"] = False
+        wake["action"](datetime.datetime.now())
+        tr = live.engine.snapshot("p1")["r1"]
+        assert tr["motionLight"]["sensors"][0]["state"] == "silent" and tr["pending"]["at"] == 11_080_000
+        clock[0] = 11_000.0
+        env.reported[-1]["cb"](_ev("binary_sensor.pir", _st("on", 11_000)))  # motion again
+        tr = live.engine.snapshot("p1")["r1"]
+        assert tr["motionLight"]["sensors"][0]["state"] == "on" and "pending" not in tr and tr["verdict"] is True
+
+    asyncio.run(go())
+
+
+def test_a_failing_rule_report_does_not_stop_the_statistics(env):
+    async def go():
+        hass = FakeHass()
+        live = await _mstart(env, hass, pir="on")
+
+        def boom(eid):
+            raise RuntimeError("boom")
+
+        live.engine.handle_report = boom
+        env.reported[-1]["cb"](_ev("binary_sensor.pir", _st("on", 100)))  # logged, not raised
+        assert live.readings.last("binary_sensor.pir") == 100
+
+    asyncio.run(go())
+
+
 def test_info_answers_the_manifest_version(env):
     sent = []
     hass = FakeHass()
