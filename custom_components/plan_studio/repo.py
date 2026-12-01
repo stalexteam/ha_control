@@ -120,8 +120,10 @@ def _validate_boiler(r: dict, b: object) -> None:
     vent or actions."""
     if not isinstance(b, dict) or "device" not in b or not set(b) <= {"device", "button", "grid"}:
         raise vol.Invalid("rule boiler needs device and optionally button and grid")
-    if not _is_id(b["device"]) or ("button" in b and (not _is_id(b["button"]) or b["device"] == b["button"])):
+    if not _is_id(b["device"]) or b.get("button") == b["device"]:
         raise vol.Invalid("rule boiler needs two different device ids")
+    if "button" in b and not _is_id(b["button"]):
+        raise vol.Invalid("rule boiler button must be a device id (omit it for none)")
     if "grid" in b:
         g = b["grid"]
         if not isinstance(g, dict) or set(g) != {"block", "limit", "nominal"} or not _is_id(g["block"]):

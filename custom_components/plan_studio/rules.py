@@ -916,11 +916,13 @@ class RuleEngine:
     def _released_relays(self, old: "dict[Key, _Rule]", rules: "dict[Key, _Rule]") -> "list[str]":
         """Relays of boiler rules that were auto and lose their state in this load (rule deleted, no longer a boiler,
         or its device / button / grid block / relay changed, which resets it to manual) while the relay reads on: they
-        go off, as on disabling (no inverter protection without the rule)."""
+        go off, as on disabling (no inverter protection without the rule). A broken rule without a button (device
+        missing) is auto only because it has no button: it never drove the relay and releases nothing."""
         out: list[str] = []
         for key, prev in old.items():
             b = prev.boiler
-            if b is None or b.mode != "auto" or not prev.enabled or b.relay is None or b.relay in out:
+            if b is None or b.mode != "auto" or not prev.enabled or b.relay is None or b.relay in out \
+                    or (b.always and b.missing):
                 continue
             now = rules.get(key)
             if now is not None and now.boiler is not None and now.boiler.ident == b.ident:
@@ -944,7 +946,8 @@ class RuleEngine:
         """Keep the state of the same boiler (device, button, grid block and relay unchanged); a boiler not loaded yet
         takes its stored mode; any other one starts manual. A boiler without a button is auto whenever it is enabled
         (nothing stored). True when the rule was disabled while auto and its last command was on: the relay must go
-        off (no inverter protection without the rule)."""
+        off (no inverter protection without the rule); not for a rule without a button that was broken (device
+        missing), which never drove the relay (_released_relays)."""
         b = rule.boiler
         assert b is not None
         old = prev.boiler if prev is not None else None
@@ -955,6 +958,8 @@ class RuleEngine:
             rule.last, rule.failed = prev.last, prev.failed
             if prev.enabled and not rule.enabled and b.mode == "auto":
                 b.manual()
+                if b.always and old.missing:
+                    return False
                 return b.relay is not None and b.relay_state(self._lookup) == "on"
         else:
             b.seen = b.relay_state(self._lookup)
@@ -2917,8 +2922,8 @@ class RuleEngine:
         return False
 
     def command_switched_back(self, entity_id: str, by: object, state: str) -> None:
-        """The device left `state` right after confirming the command a second time in one episode (live.py: the
-        change went to the rules as it is): the entry of the rule `by` that sent it says "device switched back" as
+        """The device left `state` right after confirming the command after the last allowed re-send of its episode
+        (live.py, BOUNCE_MAX: the change went to the rules as it is): the entry of the rule `by` that sent it says "device switched back" as
         command_unconfirmed, until the entity reaches the state or another command is sent to it."""
         if entity_id not in self._commands:
             self._again(entity_id, by, state)

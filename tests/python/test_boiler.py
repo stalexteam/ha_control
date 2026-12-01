@@ -1768,3 +1768,49 @@ def test_a_save_removing_the_button_of_an_auto_rule_keeps_the_relay_on():
     w.engine.load_plans([boiler_plan([boiler_rule(button=None)])])
     assert w.calls == [] and w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
     assert w.saved[-1] == {}
+
+
+# --- 0.31.0 final review: a broken rule without a button switches nothing ---------------------------------------
+
+NOPOWER = dev("b", "equipment", "Boiler", controllable=True, control="switch.relay")  # the power binding is missing
+
+
+def nb_broken():
+    """A rule without a button whose boiler has no power binding ("device missing"); the relay is on by hand."""
+    w = BWorld(switch__relay="on")
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None)], devices=[NOPOWER])], boot=False)
+    t = w.engine.snapshot("p")["r"]
+    assert t["status"] == "error" and t["reason"] == "device missing" and t["boiler"]["mode"] == "auto"
+    assert w.calls == []
+    return w
+
+
+@pytest.mark.parametrize("rules", [
+    [boiler_rule(button=None, enabled=False)],  # disabled
+    [],  # deleted
+    [boiler_rule(button=None, grid=None)],  # rewired (another grid block: another ident)
+    [boiler_rule(button=None)],  # saved unchanged
+])
+def test_a_broken_rule_without_a_button_never_switches_the_relay(rules):
+    w = nb_broken()
+    w.engine.load_plans([boiler_plan(rules, devices=[NOPOWER])])
+    assert w.calls == [] and not w.pending()
+
+
+def test_a_rule_without_a_button_broken_while_heating_leaves_the_relay_as_it_is():
+    """A broken rule switches nothing: the Save breaking it does not, nor does a later disable or delete."""
+    w = nb_heating()
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None)], devices=[NOPOWER])])
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None, enabled=False)], devices=[NOPOWER])])
+    w.engine.load_plans([boiler_plan([], devices=[NOPOWER])])
+    assert w.calls == []
+
+
+def test_a_broken_rule_with_a_button_in_stored_auto_still_releases_the_relay_on_delete():
+    """Unchanged for a rule with a button: its auto was set by a person and may have driven the relay."""
+    w = BWorld(switch__relay="on")
+    w.engine.load_plans([boiler_plan([boiler_rule()], devices=[NOPOWER, BUTTON, WALL])], boot=False,
+                        modes={"p": {"r": "auto"}})
+    assert w.engine.snapshot("p")["r"]["reason"] == "device missing" and w.calls == []
+    w.engine.load_plans([boiler_plan([], devices=[NOPOWER, BUTTON, WALL])])
+    assert w.calls == [OFF]

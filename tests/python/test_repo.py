@@ -257,6 +257,9 @@ def test_validate_plan_boiler_rule():
     for b in bad:
         with pytest.raises(vol.Invalid, match="rule boiler"):
             validate_plan({**plan("p"), "rules": [boiler_rule(boiler=b)]})
+    for button in ("", None, 3):  # an empty button is left out, never empty
+        with pytest.raises(vol.Invalid, match=r"rule boiler button must be a device id \(omit it for none\)"):
+            validate_plan({**plan("p"), "rules": [boiler_rule(boiler={**base, "button": button})]})
     for kw in (
         {"inputs": ref("x")}, {"combine": "all"}, {"onDelay": 5}, {"offDelay": 5}, {"gate": {"source": {"sun": True}}},
         {"onTrue": [{"device": "f", "do": "on"}]}, {"onFalse": [{"device": "f", "do": "off"}]},
