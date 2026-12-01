@@ -357,6 +357,7 @@ def test_own_relay_changes_do_not_change_the_mode():
 def test_relay_back_from_unavailable_is_not_a_human_and_is_switched_on_again():
     w = heating()
     w.set("switch.relay", "unavailable")
+    w.set("sensor.grid", "520", W)  # the boiler lost power with the relay: the grid meter reports it (B2)
     w.set("switch.relay", "off")  # the relay lost power: not a take-over
     assert w.b()["mode"] == "auto" and w.calls == [ON]
 
@@ -1424,3 +1425,109 @@ def test_a_safety_off_is_not_repeated_once_the_limit_ends_or_the_mode_leaves_aut
     w2.press("set", "on")  # manual (the relay reads on: nothing sent)
     w2.advance(w2.t + 30)
     assert w2.calls == [OFF] and w2.b()["mode"] == "manual"
+
+
+# --- 0.30.1 code review fixes (spec review-fixes-a, Boiler) ------------------------------------------------
+
+def test_b1_an_off_press_sending_nothing_gives_up_a_failed_button_on():
+    """B1: the button's ON fails, the person presses OFF (the relay reads off: nothing sent); a relay event must not
+    send that ON again."""
+    w = loaded()
+    w.fail.add("switch.relay")
+    w.press("set", "on")
+    assert w.calls == [ON] and w.engine.snapshot("p")["r"]["reason"] == "service failed"
+    w.fail.discard("switch.relay")
+    w.press("set", "off")
+    assert w.calls == [ON] and w.b()["mode"] == "manual"
+    w.set("switch.relay", "off", {"linkquality": 90})  # an attribute update
+    w.set("switch.relay", "unavailable")
+    w.set("switch.relay", "off")  # back from no data
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [ON] and t["boiler"]["mode"] == "manual" and t["status"] == "ok"
+    assert t["last"]["action"] == "on" and t["last"]["error"] == "service failed"  # why it did not get through
+
+
+def test_b1_an_off_press_sending_nothing_gives_up_a_failed_auto_on():
+    """B1: auto's ON fails (it waits for the relay), the person presses OFF; a relay event must not send that ON."""
+    w = loaded()
+    w.fail.add("switch.relay")
+    w.press("auto")
+    assert w.calls == [ON] and w.engine.snapshot("p")["r"]["reason"] == "service failed"
+    w.fail.discard("switch.relay")
+    w.press("set", "off")
+    assert w.calls == [ON] and w.b()["mode"] == "manual"
+    w.set("switch.relay", "off", {"linkquality": 90})  # an attribute update
+    w.set("switch.relay", "unavailable")
+    w.set("switch.relay", "off")  # back from no data
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [ON] and t["boiler"]["mode"] == "manual" and t["status"] == "ok"
+
+
+def test_b1_an_auto_press_gives_up_a_failed_button_off():
+    """B1 (every taken press): the button's OFF fails, the person presses auto; a relay event must not send that OFF
+    in auto (the boiler would go off and on again)."""
+    w = loaded(switch__relay="on", sensor__bp=("1380", W))
+    w.fail.add("switch.relay")
+    w.press("set", "off")
+    assert w.calls == [OFF] and w.engine.snapshot("p")["r"]["reason"] == "service failed"
+    w.fail.discard("switch.relay")
+    w.press("auto")
+    assert w.calls == [OFF] and w.b()["mode"] == "auto"
+    w.set("switch.relay", "on", {"linkquality": 90})  # an attribute update
+    assert w.calls == [OFF] and w.b()["mode"] == "auto"
+    w.advance(w.t + 120)
+    assert w.calls == [OFF] and w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
+    assert w.engine.snapshot("p")["r"]["status"] == "ok"
+
+
+def test_b2_a_stale_boiler_reading_while_the_relay_is_off_is_no_draw():
+    """B2: a kettle pushes the grid to 3400 W (3400 + 1400 - 1400 > 3000), the rule switches the boiler off; the
+    meter's 1400 -> 0 report is lost (it sends nothing while the value is unchanged). The kettle still on, the grid
+    reads 2000 W: 2000 + 1400 - 0 = 3400 > 3000, not 2000 + 1400 - 1400 = 2000."""
+    w = heating()
+    w.set("sensor.bp", "1400", W)
+    w.set("sensor.grid", "3400", W)
+    assert w.calls == [OFF] and w.b()["phase"] == "limit"
+    t = w.t
+    w.set("switch.relay", "off", own=True)  # the boiler meter still reads 1400
+    w.advance(t + 4)
+    w.set("sensor.grid", "2000", W)
+    w.advance(t + 120)  # the readings settled long ago
+    assert w.calls == [OFF] and w.b()["phase"] == "limit" and w.b()["mode"] == "auto"
+    assert w.b()["headroom"] == 3400.0 and w.b()["boilerW"] == 1400.0  # the compared value; the meter as it reads
+    w.set("sensor.grid", "1500", W)  # the kettle off: 2900, the 15 s wait starts
+    t = w.t
+    assert w.b()["phase"] == "waiting"
+    w.advance(t + 15)
+    assert w.calls == [OFF, ON]
+
+
+@pytest.mark.parametrize("boiler", [
+    dev("b", "equipment", "Boiler", controllable=True, control="switch.relay2", power="sensor.bp"),  # rebound
+    dev("b", "equipment", "Boiler", control="switch.relay", power="sensor.bp"),  # Controllable unticked
+    dev("b", "equipment", "Boiler", controllable=True, power="sensor.bp"),  # control binding removed
+])
+def test_b3_a_save_rebinding_the_relay_of_an_auto_rule_switches_the_old_relay_off(boiler):
+    """B3: auto and heating; the owner rebinds the boiler device's control (or unticks Controllable) and saves: the
+    old relay is released (switched off) and the rule starts anew in manual."""
+    w = heating(switch__relay2="off")
+    w.engine.load_plans([boiler_plan(devices=[boiler, BUTTON, WALL])])
+    assert w.calls == [OFF] and w.b()["mode"] == "manual" and w.b()["phase"] is None and not w.pending()
+    assert w.saved[-1] == {"p": {"r": "manual"}}
+    w.advance(w.t + 3600)
+    assert w.calls == [OFF] and w.b()["mode"] == "manual" and w.b()["phase"] is None
+
+
+def test_b2_relay_back_off_from_no_data_before_the_grid_reports_holds_the_limit_until_it_does():
+    """B2's safe side: the relay returns off from no data (no settle time) while the grid meter still carries the
+    boiler's draw (1900 + 1400 - 0 > 3000): a power limit until the grid reports, then the 15 s wait and on."""
+    w = heating()
+    w.set("switch.relay", "unavailable")
+    w.set("switch.relay", "off")
+    assert w.b()["mode"] == "auto" and w.b()["phase"] == "limit" and w.calls == []
+    w.advance(w.t + 4)
+    w.set("sensor.grid", "520", W)  # 1920
+    t = w.t
+    assert w.b()["phase"] == "waiting" and w.calls == []
+    w.advance(t + 15)
+    assert w.calls == [ON] and w.b()["phase"] == "heating"

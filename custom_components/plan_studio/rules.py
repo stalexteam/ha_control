@@ -908,8 +908,8 @@ class RuleEngine:
 
     def _released_relays(self, old: "dict[Key, _Rule]", rules: "dict[Key, _Rule]") -> "list[str]":
         """Relays of boiler rules that were auto and lose their state in this load (rule deleted, no longer a boiler,
-        or its device / button / grid block changed, which resets it to manual) while the relay reads on: they go off,
-        as on disabling (no inverter protection without the rule)."""
+        or its device / button / grid block / relay changed, which resets it to manual) while the relay reads on: they
+        go off, as on disabling (no inverter protection without the rule)."""
         out: list[str] = []
         for key, prev in old.items():
             b = prev.boiler
@@ -934,14 +934,15 @@ class RuleEngine:
             _LOGGER.warning("boiler relay %s: turn_off failed: %s", relay, err)
 
     def _load_boiler(self, rule: _Rule, prev: "_Rule | None", modes: "dict | None") -> bool:
-        """Keep the state of the same boiler (device, button and grid block unchanged); a boiler not loaded yet takes
-        its stored mode; any other one starts manual. True when the rule was disabled while auto and its last command
-        was on: the relay must go off (no inverter protection without the rule)."""
+        """Keep the state of the same boiler (device, button, grid block and relay unchanged); a boiler not loaded yet
+        takes its stored mode; any other one starts manual. True when the rule was disabled while auto and its last
+        command was on: the relay must go off (no inverter protection without the rule)."""
         b = rule.boiler
         assert b is not None
         old = prev.boiler if prev is not None else None
+        if old is not None:
+            old.stop()  # also for another relay: a rebind leaves the rule's sig as it was (adopt stops no boiler timer)
         if old is not None and old.ident == b.ident:
-            old.stop()
             b.take(old)
             rule.last, rule.failed = prev.last, prev.failed
             if prev.enabled and not rule.enabled and b.mode == "auto":
@@ -2584,6 +2585,22 @@ class RuleEngine:
                     rule.last["error"] = rule.failed
                 rule.failed = None
 
+    def _boiler_unsent(self, rule: _Rule, value: "str | None") -> None:
+        """A taken press that sends nothing gives up the older commands it contradicts, so no later relay event (also
+        an attribute update) sends them again (review-fixes-a B1). `value`: a set to the state the relay reads, which
+        drops the rule's waiting arbitrated command and a command of the other state; None: auto, deciding anew. Either
+        drops a failed button command with its command (the entry keeps why it did not get through)."""
+        b = rule.boiler
+        assert b is not None and b.relay is not None
+        if value is not None:
+            self._give_up(b.relay, rule.key)
+            if b.cmd != value:
+                b.cmd = None
+        if rule.failed is not None:
+            if rule.last is not None:
+                rule.last["error"] = rule.failed
+            rule.failed = b.cmd = None
+
     def _boiler_wake(self, key: Key, b: Boiler) -> None:
         rule = self._rules.get(key)
         if rule is None or rule.boiler is not b:
@@ -2722,7 +2739,9 @@ class RuleEngine:
             b.sends += 1  # every press, also one sending nothing: an older button command is no longer wanted
             b.see(relay, self._now())  # a wall switch over the relay: the change behind this intent is no take-over
             if do is not None:
-                self._boiler_send(rule, do, why)
+                self._boiler_send(rule, do, why)  # it replaces whatever still waited
+            else:
+                self._boiler_unsent(rule, intent.get("value") if intent.get("action") == "set" else None)
             if b.mode != was:
                 self._rule_event(rule, b.mode)
             dirty.add(key)

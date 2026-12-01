@@ -54,6 +54,13 @@ def _w(v: float | None) -> float | None:
     return None if v is None else round(v, 1) + 0.0  # + 0.0 turns -0.0 into 0.0
 
 
+def _draw(power: float | None, relay: str | None) -> float:
+    """The boiler's own draw in the limit formula: 0 while the relay is known off, whatever its meter says (a stale
+    reading: the meter sends nothing while its value is unchanged, a 1400 -> 0 report may be lost or late); a meter
+    without data counts 0 here (its bounds are judged in _over)."""
+    return 0.0 if relay == "off" or power is None else power
+
+
 def _str(v: object) -> str | None:
     return v if isinstance(v, str) and v else None
 
@@ -86,8 +93,9 @@ class Boiler:
         self.limit = float(grid["limit"]) if grid and isinstance(grid.get("limit"), (int, float)) else 3000.0
         self.nominal = float(grid["nominal"]) if grid and isinstance(grid.get("nominal"), (int, float)) else 1400.0
         self.missing = self.relay is None or self.power is None or not button_ok or (self.limited and self.grid is None)
-        # the mode survives a Save that keeps these
-        self.ident = (self.device, self.button, block_id if grid else None)
+        # the mode survives a Save that keeps these (a rebound or no longer switchable relay starts anew: the old one
+        # is released, RuleEngine._released_relays)
+        self.ident = (self.device, self.button, block_id if grid else None, self.relay)
         self.reads = [e for e in (self.relay, self.power, self.grid) if e]
         # runtime state, kept across a Save with the same ident
         self.mode = "manual"
@@ -219,12 +227,13 @@ class Boiler:
 
     def _over(self, grid: float, power: float | None, relay: str | None) -> bool | None:
         """Over the power limit; None when it cannot be told. A boiler meter without data is an unknown draw between 0
-        and the nominal power (0 while the relay is known off), judged by its bounds (spec reading-stats §4.1)."""
+        and the nominal power (0 while the relay is known off), judged by its bounds (spec reading-stats §4.1); with
+        the relay known off the draw is 0 whatever the meter says (_draw)."""
         if power is None and relay != "off":
             if grid > self.limit:
                 return True  # an overload whatever the boiler draws
             return False if grid + self.nominal <= self.limit else None
-        return grid + self.nominal - (power or 0.0) > self.limit
+        return grid + self.nominal - _draw(power, relay) > self.limit
 
     def _auto(self, now: float, grid: float | None, power: float | None, relay: str | None,
               settle: float | None) -> "tuple[str | None, str]":
@@ -280,8 +289,8 @@ class Boiler:
             "phase": self.phase,
             "grid": _w(grid),
             "boilerW": _w(power),
-            # the compared value: grid + nominal - boiler (unknown boiler counts 0) against the limit
-            "headroom": _w(grid + self.nominal - (power or 0.0)) if grid is not None else None,
+            # the compared value: grid + nominal - boiler (no data or the relay known off: 0) against the limit
+            "headroom": _w(grid + self.nominal - _draw(power, relay)) if grid is not None else None,
             "relay": relay,
         }
         if self.until is not None and self.due is not None:  # until None: not evaluated in auto this time
