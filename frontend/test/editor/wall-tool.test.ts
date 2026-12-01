@@ -9,6 +9,27 @@ const typeKeys = (t: ReturnType<typeof createWallTool>, s: string) => {
 const k = { shift: false };
 
 describe('wall tool', () => {
+  it('a segment along an existing wall adds nothing and the chain goes on from its far node', () => {
+    const ctx = fakeContext();
+    const t = createWallTool(ctx);
+    t.down(ev(0, 0)); t.down(ev(3000, 0));
+    t.key('Escape', k);
+    const [w] = ctx.level().walls;
+    t.down(ev(0, 0)); t.down(ev(3000, 0)); // along the wall: no twin, no commit
+    expect(ctx.level().walls).toHaveLength(1);
+    expect(ctx.commits).toHaveLength(1);
+    t.down(ev(3000, 2000));
+    const l = ctx.level();
+    expect(l.walls).toHaveLength(2);
+    expect(l.walls[1].a).toBe(w.b);
+    expect(l.nodes.find(n => n.id === l.walls[1].b)).toMatchObject({ x: 3000, y: 2000 });
+    // Back to the chain's first node closes the chain: the next click starts a new one.
+    t.down(ev(0, 0));
+    expect(ctx.level().walls).toHaveLength(3);
+    t.down(ev(5000, 5000));
+    expect(ctx.level().walls).toHaveLength(3);
+  });
+
   it('two clicks + Esc make one wall and one commit', () => {
     const ctx = fakeContext();
     const t = createWallTool(ctx);

@@ -69,12 +69,12 @@ function settleNodes(out: Level): void {
 /**
  * Shared post-edit step on a private clone: settle T-nodes, re-anchor openings, wall devices and zone wall vertices of
  * walls whose node A moved (needs `before`), refresh opening and device validity, then zones. With `before`, zones
- * the edit left alone keep their objects.
+ * keep the rooms bounded by their wall faces (refreshZones) and zones the edit left alone keep their objects.
  */
 function postEdit(out: Level, before?: Level): Level {
   settleNodes(out);
   if (before) reanchorHosted(before, out);
-  const next = refreshZones(refreshDevices(refreshOpenings(out)));
+  const next = refreshZones(refreshDevices(refreshOpenings(out)), before);
   return before ? reuseZones(next, before) : next;
 }
 
@@ -117,6 +117,10 @@ function materialize(level: Level, r: ReturnType<typeof resolve>): Id {
   return node.id;
 }
 
+/**
+ * A wall from `from` to `to` (T-nodes made on walls as needed). Ends closer than 1 mm: nothing (null ids). Ends a
+ * wall already joins: nothing added, wallId null, endNodeId the node at `to`.
+ */
 export function addWallSegment(
   level: Level, from: Endpoint, to: Endpoint, props: WallProps,
 ): { level: Level; wallId: Id | null; endNodeId: Id | null } {
@@ -126,7 +130,9 @@ export function addWallSegment(
   const out = clone(level);
   const a = materialize(out, rf);
   const b = materialize(out, rt);
-  if (a === b || out.walls.some(w => samePair(w, a, b))) return { level, wallId: null, endNodeId: null };
+  if (a === b) return { level, wallId: null, endNodeId: null };
+  // A wall already joins them: nothing to add; a chain goes on from b.
+  if (out.walls.some(w => samePair(w, a, b))) return { level, wallId: null, endNodeId: b };
   const wall: Wall = { id: newId(), a, b, thickness: props.thickness, type: props.type, baseline: props.baseline };
   out.walls.push(wall);
   return { level: finalize(out, level), wallId: wall.id, endNodeId: b };

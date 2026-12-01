@@ -5,7 +5,7 @@
  */
 import { newId } from './ids';
 import type { Device, Id, Level, Pt, Zone, ZoneShape, ZoneVertex } from './types';
-import { outlineFromHoles, roomHoles, sameOutline } from '../geometry/rooms';
+import { outlineFaces, outlineFromHoles, roomHoles, sameOutline } from '../geometry/rooms';
 import { pointInPolygon, polygonArea } from '../geometry/vec';
 import { selfIntersects, vertexPoint, zoneInvalidReason, zoneLabelPoint, zoneOutline } from '../geometry/zones';
 
@@ -66,74 +66,100 @@ function refreshPolygon(level: Level, z: PolygonZone): Zone {
 }
 
 /**
- * Points inside a ring: its label point (zoneLabelPoint) when that lies inside, then the middles of its horizontal
- * spans (each halfway between two consecutive vertex heights), widest first. None for fewer than 3 points.
+ * Points inside a ring: its label point (zoneLabelPoint) when that lies inside, then, widest first, the middles of the
+ * gaps inside the ring between the edges of the ring and of `others` (rings within it to keep clear of) along
+ * horizontal lines halfway between consecutive vertex heights. None for fewer than 3 points.
  */
-function insidePoints(ring: Pt[]): Pt[] {
+function insidePoints(ring: Pt[], others: Pt[][] = []): Pt[] {
   if (ring.length < 3) return [];
-  const spans: { p: Pt; w: number }[] = [];
-  const ys = [...new Set(ring.map(p => p.y))].sort((a, b) => a - b);
+  const rings = [ring, ...others];
+  const gaps: { p: Pt; w: number }[] = [];
+  const ys = [...new Set(rings.flatMap(r => r.map(p => p.y)))].sort((a, b) => a - b);
   for (let i = 1; i < ys.length; i++) {
     const y = (ys[i - 1] + ys[i]) / 2;
-    const xs = ring.flatMap((a, k) => {
-      const b = ring[(k + 1) % ring.length];
+    const xs = rings.flatMap(r => r.flatMap((a, k) => {
+      const b = r[(k + 1) % r.length];
       return (a.y > y) !== (b.y > y) ? [a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y)] : [];
-    }).sort((u, v) => u - v);
-    for (let k = 0; k + 1 < xs.length; k += 2) {
-      if (xs[k + 1] > xs[k]) spans.push({ p: { x: (xs[k] + xs[k + 1]) / 2, y }, w: xs[k + 1] - xs[k] });
+    })).sort((u, v) => u - v);
+    for (let k = 0; k + 1 < xs.length; k++) {
+      const p = { x: (xs[k] + xs[k + 1]) / 2, y };
+      if (xs[k + 1] > xs[k] && pointInPolygon(p, ring)) gaps.push({ p, w: xs[k + 1] - xs[k] });
     }
   }
-  spans.sort((a, b) => b.w - a.w);
+  gaps.sort((a, b) => b.w - a.w);
   const label = zoneLabelPoint(ring);
-  return [...(pointInPolygon(label, ring) ? [label] : []), ...spans.map(x => x.p)];
+  return [...(pointInPolygon(label, ring) ? [label] : []), ...gaps.map(x => x.p)];
 }
 
-const smallest = (rings: Pt[][]): Pt[] | null =>
-  rings.reduce<Pt[] | null>((best, r) => (!best || Math.abs(polygonArea(r)) < Math.abs(polygonArea(best)) ? r : best), null);
+/** Jaccard index of two sets: shared / all; 0 when both are empty. */
+function jaccard(a: Set<string>, b: Set<string>): number {
+  let shared = 0;
+  for (const x of a) if (b.has(x)) shared++;
+  const all = a.size + b.size - shared;
+  return all === 0 ? 0 : shared / all;
+}
 
 /**
- * The hole each walls zone takes. A hole fits a zone when it overlaps the zone's last outline: both ways (a point
- * inside each lies in the other) or, failing that for every zone, one way (one of them, or the zone's seed, lies in
- * the other). Zones pick in level order, every two-way pick before any one-way pick, and a hole goes to one zone;
- * among the fitting free holes a zone takes the hole of its seed, else the smallest. A zone whose last outline has no
- * inside point fits only the hole of its seed. A wall moved past a seed therefore leaves the zone in its own room,
- * which still overlaps its last outline both ways, and the neighbouring room to the neighbour's zone.
+ * The hole each walls zone takes, one zone per hole. A hole fits a zone when it overlaps the zone's last outline at
+ * least one way: an inside point of either lies in the other, or the zone's seed lies in the hole (a zone whose last
+ * outline has no inside point fits only the hole of its seed). Fitting pairs are taken best first, by:
+ * 1. the hole has the zone's last outline (sameOutline);
+ * 2. with `before` (the level the last outlines were detected on): the share of wall faces they have in common
+ *    (outlineFaces of the last outline against `before` and of the hole against `level`, Jaccard index), then the
+ *    seed's hole, then two-way overlap (an inside point of each lies in the other), then level order;
+ * 3. without `before`: two-way overlap, then level order, then the seed's hole;
+ * 4. the smaller hole.
+ * A wall dragged across a room in one gesture moves faces but keeps wall ids, so each zone keeps the room bounded by
+ * its own faces however far the wall went; a new wall splitting a zoned room adds faces neither part had, so the zone
+ * keeps the part with its seed.
  */
-function assignHoles(zones: WallsZone[], holes: Pt[][]): Map<WallsZone, Pt[]> {
-  const inside: (Pt | undefined)[] = holes.map(h => insidePoints(h)[0]);
-  const claims = zones.map(z => ({ z, own: outlineFromHoles(holes, z.shape.seed), last: insidePoints(z.shape.outline)[0] }));
+function assignHoles(level: Level, zones: WallsZone[], holes: Pt[][], before?: Level): Map<WallsZone, Pt[]> {
+  const inside = holes.map(h => insidePoints(h)[0]);
+  const area = holes.map(h => Math.abs(polygonArea(h)));
+  const holeFaces = before ? holes.map(h => outlineFaces(level, h)) : [];
+  const pairs: { z: WallsZone; i: number; rank: number[] }[] = [];
+  zones.forEach((z, zi) => {
+    const s = z.shape;
+    const own = outlineFromHoles(holes, s.seed);
+    const last = insidePoints(s.outline)[0];
+    const faces = before ? outlineFaces(before, s.outline) : null;
+    holes.forEach((h, i) => {
+      const p = inside[i];
+      const a = last !== undefined && pointInPolygon(last, h);
+      const b = last !== undefined && p !== undefined && pointInPolygon(p, s.outline);
+      if (!(last === undefined ? h === own : a || b || h === own)) return;
+      const same = sameOutline(h, s.outline) ? 1 : 0;
+      const two = (last === undefined ? h === own : a && b) ? 1 : 0;
+      const mine = h === own ? 1 : 0;
+      const rank = faces ? [same, jaccard(faces, holeFaces[i]), mine, two, -zi, -area[i]] : [same, two, -zi, mine, -area[i]];
+      pairs.push({ z, i, rank });
+    });
+  });
+  pairs.sort((x, y) => {
+    for (let k = 0; k < x.rank.length; k++) if (x.rank[k] !== y.rank[k]) return y.rank[k] - x.rank[k];
+    return 0;
+  });
   const got = new Map<WallsZone, Pt[]>();
-  const taken = new Set<Pt[]>();
-  for (const both of [true, false]) {
-    for (const { z, own, last } of claims) {
-      if (got.has(z)) continue;
-      const fits = (i: number): boolean => {
-        if (holes[i] === own && (!both || !last)) return true;
-        if (!last) return false;
-        const a = pointInPolygon(last, holes[i]);
-        const p = inside[i];
-        const b = p !== undefined && pointInPolygon(p, z.shape.outline);
-        return both ? a && b : a || b;
-      };
-      const free = holes.filter((h, i) => !taken.has(h) && fits(i));
-      const pick = own && free.includes(own) ? own : smallest(free);
-      if (pick) { got.set(z, pick); taken.add(pick); }
-    }
+  const taken = new Set<number>();
+  for (const { z, i } of pairs) {
+    if (got.has(z) || taken.has(i)) continue;
+    got.set(z, holes[i]);
+    taken.add(i);
   }
   return got;
 }
 
 /**
  * The walls zone with outline `o` (see assignHoles); null makes it broken with its last outline. An outline within
- * 1e-3 mm of the last one (sameOutline: float noise of the union) keeps the zone as it is; an accepted new outline
- * moves the seed to a point inside it whose smallest hole is that outline (the seed stays when none is). Same object
- * when nothing changes.
+ * 1e-3 mm of the last one (sameOutline: float noise of the union) with the seed still in it (its smallest hole) keeps
+ * the zone as it is; otherwise the outline is taken and the seed moves to a point inside it whose smallest hole is
+ * that outline (the seed stays when none is). Same object when nothing changes.
  */
 function redetect(z: WallsZone, o: Pt[] | null, holes: Pt[][]): Zone {
   const s = z.shape;
   if (!o) return s.broken ? z : { ...z, shape: { ...s, broken: true } };
-  if (!s.broken && sameOutline(o, s.outline)) return z;
-  const seed = insidePoints(o).find(p => outlineFromHoles(holes, p) === o) ?? s.seed;
+  if (!s.broken && sameOutline(o, s.outline) && outlineFromHoles(holes, s.seed) === o) return z;
+  const seed = insidePoints(o, holes.filter(h => h !== o)).find(p => outlineFromHoles(holes, p) === o) ?? s.seed;
   return { ...z, shape: { ...s, seed: { x: seed.x, y: seed.y }, outline: o, broken: false } };
 }
 
@@ -148,16 +174,17 @@ const refreshOne = (level: Level, z: PolygonZone): Zone => withInvalid(level, re
 
 /**
  * Post-edit step for zones: walls outlines are re-detected (assignHoles: each keeps the room that overlaps its last
- * outline; a zone with no own loop becomes broken and keeps its outline), anchored polygon vertices re-resolve their
- * cached x,y (a vertex whose node or wall is gone becomes a lost free vertex at its cached x,y), and `invalid` is
- * recomputed. Same level (and the same zone objects) when nothing changes.
+ * outline and shares the most wall faces with it on `before`, the level before the edit; a zone with no own loop
+ * becomes broken and keeps its outline), anchored polygon vertices re-resolve their cached x,y (a vertex whose node or
+ * wall is gone becomes a lost free vertex at its cached x,y), and `invalid` is recomputed. Same level (and the same
+ * zone objects) when nothing changes.
  */
-export function refreshZones(level: Level): Level {
+export function refreshZones(level: Level, before?: Level): Level {
   const zones = level.zones;
   if (zones.length === 0) return level;
   const walls = zones.filter((z): z is WallsZone => z.shape.kind === 'walls');
   const holes = walls.length > 0 ? roomHoles(level) : [];
-  const got = assignHoles(walls, holes);
+  const got = assignHoles(level, walls, holes, before);
   const next = zones.map(z => withInvalid(level,
     z.shape.kind === 'walls' ? redetect(z as WallsZone, got.get(z as WallsZone) ?? null, holes) : refreshPolygon(level, z as PolygonZone)));
   return next.some((z, i) => z !== zones[i]) ? withZones(level, next) : level;

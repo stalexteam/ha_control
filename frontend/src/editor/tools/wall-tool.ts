@@ -55,10 +55,13 @@ export function createWallTool(ctx: ToolContext): Tool {
     const t = target();
     if (!last || !t) return;
     const res = addWallSegment(ctx.level(), last, t.endpoint, ctx.wallProps());
-    if (res.wallId === null || res.endNodeId === null) return; // zero segment: chain stays
-    ctx.commit(res.level);
-    const wall = res.level.walls.find(w => w.id === res.wallId)!;
-    if (chainStart === null) chainStart = wall.a;
+    if (res.endNodeId === null) return; // zero segment: chain stays
+    if (res.wallId !== null) {
+      ctx.commit(res.level);
+      if (chainStart === null) chainStart = res.level.walls.find(w => w.id === res.wallId)!.a;
+    } else if (chainStart === null && last.kind === 'node') {
+      chainStart = last.nodeId; // a wall already joins both ends: nothing added, the chain goes on from its end
+    }
     const closed = res.endNodeId === chainStart;
     const prev = lastPt!;
     const np = nodePos(res.level, res.endNodeId);

@@ -245,13 +245,44 @@ describe('zones stay in their own room when a wall moves past their seed', () =>
     expect(again).toMatchObject({ existing: true, zoneId: left.id });
   });
 
-  it('a partition moved past the middle of the right room in one drag', () => {
+  it('a partition moved 1100 mm in one drag, past the middle of the right room', () => {
     const { level, partId } = split();
     const moved = moveWall(level, partId, { x: 1100, y: 0 });
     expect(xs(byName(moved, 'Right'))).toEqual([2650, 2950]);
     expect(xs(byName(moved, 'Left'))).toEqual([50, 2550]);
     expect(moved.zones.map(z => ws(z).broken)).toEqual([false, false]);
     expect(moved.zones.every(seedInside)).toBe(true);
+  });
+
+  // A drag redetects from the level at its start, so the whole move is one edit.
+  for (const order of [['Right', 'Left'], ['Left', 'Right']]) {
+    it(`a partition dragged across most of a 6000 mm box in one gesture (${order.join(' then ')})`, () => {
+      const box = addBox(empty(), { x: 0, y: 0 }, { x: 6000, y: 3000 }, part, 'axis');
+      const [top, , bottom] = box.walls.map(w => w.id);
+      const p = addWallSegment(box, { kind: 'wall', wallId: top, offset: 1500 }, { kind: 'wall', wallId: bottom, offset: 4500 }, part);
+      let level = p.level;
+      for (const name of order) level = addWallsZone(level, { x: name === 'Right' ? 1750 : 700, y: 1500 }, name).level;
+      for (const dx of [2500, 3000, 4000]) {
+        const moved = moveWall(level, p.wallId!, { x: dx, y: 0 });
+        expect(moved.zones.map(z => ws(z).broken)).toEqual([false, false]);
+        expect(xs(byName(moved, 'Right'))).toEqual([1550 + dx, 5950]);
+        expect(xs(byName(moved, 'Left'))).toEqual([50, 1450 + dx]);
+        expect(moved.zones.every(seedInside)).toBe(true);
+      }
+    });
+  }
+
+  it('a closet built around the middle of a zoned room leaves the zone in the room', () => {
+    const box = addBox(empty(), { x: 0, y: 0 }, { x: 6000, y: 4000 }, part, 'axis');
+    const z = addWallsZone(box, { x: 3000, y: 2000 }, 'Room');
+    const closet = addBox(z.level, { x: 2000, y: 1000 }, { x: 4000, y: 3000 }, part, 'axis');
+    const room = closet.zones[0];
+    expect(ws(room).broken).toBe(false);
+    expect(ws(room).outline).toEqual(ws(z.level.zones[0]).outline);
+    // The seed left the closet: a click in the closet makes a new zone, a click in the room finds Room.
+    expect(outlineFromHoles(roomHoles(closet), ws(room).seed)).toEqual(ws(room).outline);
+    expect(addWallsZone(closet, { x: 3000, y: 2000 }, 'Closet')).toMatchObject({ existing: false });
+    expect(addWallsZone(closet, { x: 500, y: 500 }, 'X')).toMatchObject({ existing: true, zoneId: z.zoneId });
   });
 
   it('the far wall moved out grows the room; the zone keeps it', () => {
@@ -283,6 +314,16 @@ describe('zones stay in their own room when a wall moves past their seed', () =>
 });
 
 describe('wallsUnion fallback', () => {
+  it('outlines from the rounded retry keep the zones of a rotated plan as they are', () => {
+    const { level, seeds } = rotatedHouse(17, 1750, false);
+    const zoned = addWallsZone(addWallsZone(level, seeds[0], 'A').level, seeds[1], 'B').level;
+    const spy = vi.spyOn(polygonClipping, 'union').mockImplementationOnce(() => { throw new Error('boom'); });
+    try {
+      expect(refreshZones(zoned)).toBe(zoned);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('runs again on rounded rings when the exact union fails', () => {
     const level = rectRoomLevel(3000, 4000, 400);
     const spy = vi.spyOn(polygonClipping, 'union').mockImplementationOnce(() => { throw new Error('boom'); });

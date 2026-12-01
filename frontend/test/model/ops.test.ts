@@ -308,12 +308,12 @@ describe('mergeNodes: no self-hosted nodes, no twin walls', () => {
     expect(z.shape.kind === 'polygon' && z.shape.vertices[0]).toMatchObject({ kind: 'wall', wallId: 'AC', offset: 3000, side: 'left', x: 1000, y: 50 });
   });
 
-  it('addWallSegment refuses a wall between two nodes a wall already joins (either direction)', () => {
+  it('addWallSegment adds no wall between two nodes a wall already joins (either direction); the chain goes on from the end node', () => {
     const l = addBox(empty(), { x: 0, y: 0 }, { x: 3000, y: 4000 }, part100, 'axis');
     const w = l.walls[0];
     for (const [from, to] of [[w.a, w.b], [w.b, w.a]]) {
       const r = addWallSegment(l, { kind: 'node', nodeId: from }, { kind: 'node', nodeId: to }, part100);
-      expect(r).toEqual({ level: l, wallId: null, endNodeId: null });
+      expect(r).toEqual({ level: l, wallId: null, endNodeId: to });
     }
   });
 });
