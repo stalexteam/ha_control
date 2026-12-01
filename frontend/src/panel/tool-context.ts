@@ -1,4 +1,4 @@
-import { emptyLevel, type Id, type Level } from '../model/types';
+import { emptyLevel, type Id, type Level, type Pt } from '../model/types';
 import type { Selection, Tool, ToolContext } from '../editor/tools/types';
 import type { DeviceKind, DeviceProps, WallType, OpeningKind } from '../model/types';
 import type { History } from '../editor/history';
@@ -24,6 +24,8 @@ export interface ToolHost {
   fieldNotice: string | null;
   mode: string;
   commit(next: Level): void;
+  /** Deletes a wall, or trims its piece at `at`; asks first when it takes devices a rule or the Power step uses. */
+  requestDeleteWall(id: Id, at?: Pt): void;
   readonly power: PowerSchema;
   commitPower(next: PowerSchema): void;
   /** Power step: the device the Device tool places next (armed in the device list). */
@@ -36,6 +38,7 @@ export function createToolContext(h: ToolHost): ToolContext {
   return {
     level: () => h.history?.current.level ?? EMPTY_LEVEL,
     commit: next => h.commit(next),
+    trimWall: (id, at) => h.requestDeleteWall(id, at),
     power: () => h.power,
     commitPower: next => h.commitPower(next),
     scale: () => h.view.scale,

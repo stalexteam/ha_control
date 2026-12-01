@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { fieldValue } from './field-value';
 import type { Baseline, Id, Level, Opening, OpeningKind, Side, Wall, WallType } from '../model/types';
-import { deleteWall, setWallProps } from '../model/ops';
+import { setWallProps } from '../model/ops';
 import {
   DOOR_KINDS, deleteOpening, kindPatch, moveOpening, passesLight, passesLightByDefault, passesPir, passesPirByDefault, resizeOpening, setOpeningProps,
   type OpeningPatch,
@@ -32,6 +32,8 @@ export interface PropsOpts {
   /** Validation message from the last rejected edit, shown under the fields. */
   notice: string | null;
   commit(next: Level): void;
+  /** The wall's Delete button: deletes it with its devices, asking first when a rule or the Power step uses one. */
+  deleteWall(id: Id): void;
   /** Commits a level in which the selected element was deleted. */
   setBoxMeasure(m: BoxMeasure): void;
   setWallType(type: WallType): void;
@@ -70,7 +72,7 @@ function wallProps(w: Wall, o: PropsOpts): TemplateResult {
     ${row(t('props.baseline'), select<Baseline>(w.baseline,
       (['center', 'left', 'right'] as Baseline[]).map(v => ({ v, label: t(`baseline.${v}`) })), v => set({ baseline: v })))}
     ${row(t('props.length'), html`<span class="val ro">${formatMm(len)} ${t('unit.mm')}</span>`)}
-    <button class="btn danger" data-action="delete-wall" @click=${() => o.commit(deleteWall(o.level, w.id))}>
+    <button class="btn danger" data-action="delete-wall" @click=${() => o.deleteWall(w.id)}>
       ${t('action.delete')}</button>`;
 }
 

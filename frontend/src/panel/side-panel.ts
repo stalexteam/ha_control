@@ -74,7 +74,7 @@ export function renderSide(h: PlanStudioPanel, level: Level): TemplateResult {
     ...common, tool: h.toolId, boxMeasure: h.boxMeasure, wallType: h.wallType, thickness: h.thickness,
     next: h.nextObj, setNext: n => { h.nextObj = n; },
     setWallType: wt => h.setWallType(wt), setThickness: mm => { h.thickness = mm; },
-    setBoxMeasure: m => { h.boxMeasure = m; },
+    setBoxMeasure: m => { h.boxMeasure = m; }, deleteWall: id => h.requestDeleteWall(id),
     zoneQuery: h.zoneQuery, onZoneQuery: q => { h.zoneQuery = q; }, onPickZone: id => h.pickZone(id),
     onZoneMethod: m => { h.nextObj = { ...h.nextObj, zone: { ...h.nextObj.zone, method: m } }; h.pickTool('zone'); },
   });

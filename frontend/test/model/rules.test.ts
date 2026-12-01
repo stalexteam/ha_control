@@ -762,6 +762,15 @@ describe('boiler rule', () => {
     const empty = boiler({}, { button: '' });
     expect(ruleProblems([empty], empty, exists, undefined, undefined, undefined, undefined, undefined, undefined, () => false)).toEqual(['boiler']);
   });
+  it('a rule without a button is valid (always auto): no button lookup, no Auto-action problem, no undefined device id', () => {
+    const r = boiler({ boiler: { device: 'd', grid: { block: 'g', limit: 3000, nominal: 1400 } } });
+    expect(probs(r)).toEqual([]);
+    expect(probs(r, () => true, () => false)).toEqual([]); // nothing is a button: not asked
+    expect(ruleProblems([r], r, exists, undefined, undefined, undefined, undefined, undefined, undefined, () => false)).toEqual([]);
+    expect(probs(boiler({ boiler: { device: 'd' } }))).toEqual([]);
+    expect(probs(boiler({ boiler: { device: '' } }))).toEqual(['boiler']);
+    expect(ruleDeviceIds(r)).toEqual(['d']);
+  });
   it('template picks the single device, button and grid', () => {
     const r = boilerTemplate(plan([heater('h'), dev('w', 'wall_switch', 200, 200), dev('c', 'climate_sensor', 300, 300)]), 'z1', 'WC');
     expect(r.name).toBe('Cost effective boiler WC');
@@ -769,12 +778,17 @@ describe('boiler rule', () => {
     expect([r.inputs, r.onTrue, r.onFalse, r.offDelay]).toEqual([[], [], [], 0]);
     expect(boilerTemplate(plan([dev('s', 'smart_button', 200, 200)]), 'z1', null).boiler?.button).toBe('s');
   });
-  it('template leaves ambiguous picks empty and omits grid unless exactly one', () => {
+  it('template leaves ambiguous picks empty, omits the button unless exactly one, and omits grid unless exactly one', () => {
     const r = boilerTemplate(plan([heater('h1'), heater('h2', 200), dev('w1', 'wall_switch', 300, 300), dev('w2', 'smart_button', 400, 400)], 2), 'z1', 'WC');
-    expect(r.boiler).toEqual({ device: '', button: '' });
+    expect(r.boiler).toEqual({ device: '' });
+    expect('button' in r.boiler!).toBe(false);
     const none = boilerTemplate({ levels: plan([]).levels }, null, null);
     expect(none.name).toBe('Cost effective boiler');
-    expect(none.boiler).toEqual({ device: '', button: '' });
+    expect(none.boiler).toEqual({ device: '' });
+    expect('button' in none.boiler!).toBe(false);
+    const alone = boilerTemplate(plan([heater('h')]), 'z1', 'WC');
+    expect(alone.boiler).toEqual({ device: 'h', grid: { block: 'g0', limit: 3000, nominal: 1400 } });
+    expect(probs(alone)).toEqual([]);
     const out = { ...heater('h'), zoneBlacklist: ['z1'] };
     expect(boilerTemplate(plan([out]), 'z1', 'WC').boiler?.device).toBe('');
     expect(probs(r)).toContain('boiler');

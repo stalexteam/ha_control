@@ -10,7 +10,7 @@ function host(): ToolHost {
     history: null, view: { x: 0, y: 0, scale: 0.1 }, grid: true, wallType: 'partition', thickness: 250, boxMeasure: 'axis',
     nextProps: {} as ToolHost['nextProps'], nextObj: initialNext(), selection: null, notice: 'x', fieldNotice: 'f', mode: 'plan',
     commit: () => {}, power: { blocks: [], wires: [] }, commitPower: () => {},
-    placeDeviceId: null, setPowerPosition: () => {}, pickTool: () => {},
+    placeDeviceId: null, setPowerPosition: () => {}, pickTool: () => {}, requestDeleteWall: () => {},
   };
 }
 
@@ -78,6 +78,14 @@ describe('createToolContext', () => {
     const placed = { ...h, power: { blocks: [{ id: 'b', kind: 'device' as const, x: 0, y: 0, deviceId: 'd1' }], wires: [] }, placeDeviceId: 'd1' };
     expect(createToolContext(placed).placeDeviceId()).toBeNull(); // already in the schematic
     expect(placed.placeDeviceId).toBeNull();
+  });
+
+  it('a Ctrl+click trim goes to the host with the wall and the point (it may ask before deleting used devices)', () => {
+    const h = host();
+    const calls: unknown[] = [];
+    h.requestDeleteWall = (id, at) => { calls.push([id, at]); };
+    createToolContext(h).trimWall('w0', { x: 10, y: 20 });
+    expect(calls).toEqual([['w0', { x: 10, y: 20 }]]);
   });
 
   it('select clears the field notice in every mode; in Binding the session notice stays', () => {

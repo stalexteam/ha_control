@@ -173,6 +173,15 @@ describe('boiler diagram', () => {
     expect(cls(host, 'boiler-grid')).not.toContain('hl');
   });
 
+  it('without a button the Mode block says none = always auto and the boiler power block has no "done" (auto never ends)', () => {
+    const { host } = draw({ rule: { ...limited, boiler: { device: 'boiler', grid: { block: 'grid', limit: 3000, nominal: 1400 } } } });
+    expect(text(host, 'boiler-button')).toBe('Mode | button: none = always auto');
+    expect(text(host, 'boiler-nominal')).toBe('Boiler power | nominal 1400 W');
+    const bare = draw({ rule: { ...plain, boiler: { device: 'boiler' } }, trace: live({ boilerW: 1380 }) }).host;
+    expect(text(bare, 'boiler-button')).toBe('Mode: auto | button: none = always auto');
+    expect(text(bare, 'boiler-power')).toBe('Boiler power: 1380 W');
+  });
+
   it('empty picks show the pick text; the note shows under the diagram', () => {
     const { host } = draw({ rule: { ...limited, boiler: { device: '', button: '', grid: { block: '', limit: 3000, nominal: 1400 } } }, note: 'Live state appears after Save' });
     expect(text(host, 'boiler-grid')).toBe('Choose... | grid power');

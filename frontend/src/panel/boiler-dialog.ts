@@ -35,12 +35,13 @@ export interface BoilerDialogOpts {
 const num = (v: string): number => (v.trim() === '' ? NaN : Number(v));
 const shown = (n: number): string => (Number.isFinite(n) ? String(+n.toFixed(4)) : '');
 
-/** A select of ids: the current id stays selectable (as `missing`) when it is not in the list. */
-function pick(field: string, value: Id, list: { id: Id; name: string }[], missing: string, onPick: (id: Id) => void): TemplateResult {
+/** A select of ids: the current id stays selectable (as `missing`) when it is not in the list; `empty` labels the empty pick. */
+function pick(field: string, value: Id, list: { id: Id; name: string }[], missing: string, onPick: (id: Id) => void,
+  empty = t('vent.pick')): TemplateResult {
   const known = value === '' || list.some(d => d.id === value);
   return html`
     <select data-field=${field} data-value=${value} @change=${(e: Event) => onPick((e.target as HTMLSelectElement).value)}>
-      <option value="">${t('vent.pick')}</option>
+      <option value="">${empty}</option>
       ${known ? nothing : html`<option value=${value}>${missing}</option>`}
       ${list.map(d => html`<option value=${d.id}>${d.name}</option>`)}
     </select>`;
@@ -51,7 +52,6 @@ function problemTexts(o: BoilerDialogOpts): { key: string; text: string }[] {
   const b = o.draft.rule.boiler!;
   const hints: { key: string; text: string }[] = [];
   if (!b.device) hints.push({ key: 'pick-device', text: t('boiler.problem.device') });
-  if (!b.button) hints.push({ key: 'pick-button', text: t('boiler.problem.button') });
   if (b.grid && !b.grid.block) hints.push({ key: 'pick-grid', text: t('boiler.problem.grid') });
   const out = [...hints];
   const missing = (b.device && !o.boilers.some(d => d.id === b.device)) || (b.button && !o.buttons.some(d => d.id === b.button))
@@ -65,8 +65,8 @@ function problemTexts(o: BoilerDialogOpts): { key: string; text: string }[] {
 }
 
 /**
- * The "Boiler" dialog in the purpose-built frame: the form (boiler, button, the optional power limit with its grid
- * block, limit and boiler power) on the left, the diagram on the right.
+ * The "Boiler" dialog in the purpose-built frame: the form (boiler, the optional button: none = always auto, the
+ * optional power limit with its grid block, limit and boiler power) on the left, the diagram on the right.
  */
 export function renderBoilerDialog(o: BoilerDialogOpts): TemplateResult {
   const r = o.draft.rule;
@@ -74,6 +74,11 @@ export function renderBoilerDialog(o: BoilerDialogOpts): TemplateResult {
   const g = b.grid;
   const setBoiler = (next: NonNullable<Rule['boiler']>) => o.onChange({ ...r, boiler: next });
   const setGrid = (p: Partial<NonNullable<typeof g>>) => g && setBoiler({ ...b, grid: { ...g, ...p } });
+  // the empty pick leaves the key out: no button = always auto
+  const setButton = (id: Id) => {
+    const { button: _b, ...rest } = b;
+    setBoiler(id === '' ? rest : { ...rest, button: id });
+  };
   const toggleLimit = (on: boolean) => {
     const { grid: _g, ...rest } = b;
     setBoiler(on ? { ...rest, grid: { block: o.grids.length === 1 ? o.grids[0].id : '', limit: BOILER_LIMIT, nominal: BOILER_NOMINAL } } : rest);
@@ -88,7 +93,8 @@ export function renderBoilerDialog(o: BoilerDialogOpts): TemplateResult {
       ${pick('boiler-device', b.device, o.boilers, missingDevice(b.device), id => setBoiler({ ...b, device: id }))}
 
       <label class="rlabel">${t('boiler.button')}</label>
-      ${pick('boiler-button', b.button, o.buttons, missingDevice(b.button), id => setBoiler({ ...b, button: id }))}
+      ${pick('boiler-button', b.button ?? '', o.buttons, missingDevice(b.button ?? ''), setButton, t('boiler.buttonNone'))}
+      <span class="muted" data-note="boiler-nobutton">${t('boiler.noButton')}</span>
 
       <label class="rnot rcheck"><input type="checkbox" data-field="boiler-limit-on" .checked=${!!g}
         @change=${(e: Event) => toggleLimit((e.target as HTMLInputElement).checked)} /> ${t('boiler.limitOn')}</label>

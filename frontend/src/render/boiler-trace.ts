@@ -91,7 +91,7 @@ export function renderBoilerTrace(o: BoilerTraceOpts): TemplateResult {
   }
   add('boiler-button', b ? tone(b.mode === 'auto') : '', [
     b ? `${t('boiler.flow.mode')}: ${t(`boiler.mode.${b.mode}`)}` : t('boiler.flow.mode'),
-    t('boiler.flow.button').replace('{name}', o.deviceName(cfg.button)),
+    t('boiler.flow.button').replace('{name}', () => (cfg.button === undefined ? t('boiler.noButton') : o.deviceName(cfg.button))),
   ]);
   const phase = b ? phaseText(b, o.now) : null;
   const last = tr?.last;
@@ -101,10 +101,13 @@ export function renderBoilerTrace(o: BoilerTraceOpts): TemplateResult {
     ...(phase ? [phase] : []),
     ...(last ? [lastFlowLine(last)] : []),
   ], last?.error);
-  const done = t('boiler.flow.done');
+  // Without a button auto never ends: no "done" (spec owner-decisions §1).
+  const done = cfg.button === undefined ? null : t('boiler.flow.done');
+  const nominal = g ? t('boiler.flow.nominal').replace('{w}', shown(g.nominal)) : null;
+  const second = [nominal, done].filter((x): x is string => x !== null).join(', ');
   add(g ? 'boiler-nominal' : 'boiler-power', b ? tone(b.boilerW === null ? null : b.boilerW > 1) : '', [
     b ? `${t('boiler.flow.power')}: ${watts(b.boilerW)}` : t('boiler.flow.power'),
-    g ? `${t('boiler.flow.nominal').replace('{w}', shown(g.nominal))}, ${done}` : done,
+    ...(second ? [second] : []),
   ]);
 
   const H = y - VGAP + PAD;

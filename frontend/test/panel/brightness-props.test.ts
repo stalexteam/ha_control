@@ -81,6 +81,44 @@ describe('light brightness field (Binding)', () => {
   });
 });
 
+describe('light "Send switch-off twice" checkbox (Binding)', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  const box = (m: ReturnType<typeof mount>) => m.host.querySelector<HTMLInputElement>('input[data-field="repeatOff"]');
+  const tick = (m: ReturnType<typeof mount>, on: boolean) => { const f = box(m)!; f.checked = on; f.dispatchEvent(new Event('change')); };
+
+  it('is shown for any light entity (dimmable, on/off only, no state yet), with label and hint', () => {
+    for (const eid of ['light.dim', 'light.plain', 'light.gone']) {
+      const m = mount(light(eid));
+      expect(box(m), eid).not.toBeNull();
+      expect(box(m)!.checked).toBe(false);
+      const section = m.host.querySelector('[data-section="repeat-off"]')!;
+      expect(section.textContent).toContain('Send switch-off twice');
+      expect(section.querySelector('[data-note="repeat-off-hint"]')!.textContent).toBe('for lamps that sometimes ignore a switch-off');
+    }
+    const d = { ...light('light.plain'), props: { ...deviceDefaults('wall_light', 'wall') } as DeviceProps };
+    expect(box(mount(d))).not.toBeNull();
+  });
+
+  it('is hidden for a switch entity and without a control binding; other kinds never have it', () => {
+    expect(box(mount(light('switch.relay')))).toBeNull();
+    expect(box(mount(light(null)))).toBeNull();
+    const socket: Device = { ...light('light.dim'), props: deviceDefaults('socket', 'free') };
+    expect(box(mount(socket))).toBeNull();
+  });
+
+  it('ticked saves repeatOff: true; unticked deletes the key (never false)', () => {
+    let m = mount(light('light.plain'));
+    tick(m, true);
+    expect(m.props().repeatOff).toBe(true);
+    m = mount(light('light.dim', { repeatOff: true, brightness: 49 }));
+    expect(box(m)!.checked).toBe(true);
+    tick(m, false);
+    expect('repeatOff' in m.props()).toBe(false);
+    expect(m.props().brightness).toBe(49);
+  });
+});
+
 describe('rule entry error wording', () => {
   it('words "device switched back"', () => {
     const tr = { last: { error: 'device switched back' } } as never;

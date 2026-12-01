@@ -52,7 +52,7 @@ describe('selects follow the model after a pick (P5)', () => {
       const o: PropsOpts = {
         level: emptyLevel('l0'), selection: null, tool: 'wall', boxMeasure: 'inner', wallType, thickness: 400, notice: null,
         commit: vi.fn(), setBoxMeasure: vi.fn(), setWallType: vi.fn(), setThickness: vi.fn(), next: initialNext(), setNext: vi.fn(),
-        setNotice: vi.fn(), zoneQuery: '', onZoneQuery: vi.fn(), onPickZone: vi.fn(), onZoneMethod: vi.fn(),
+        setNotice: vi.fn(), zoneQuery: '', onZoneQuery: vi.fn(), onPickZone: vi.fn(), onZoneMethod: vi.fn(), deleteWall: vi.fn(),
       };
       render(renderProps(o), host);
       return host.querySelector<HTMLSelectElement>('select[data-field="new-wall-type"]')!;

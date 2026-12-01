@@ -82,7 +82,7 @@ export function ruleDeviceIds(r: Rule): Id[] {
     ...all.flatMap(i => ('light' in i.source ? [i.source.light] : 'daylight' in i.source ? [i.source.daylight] : [])),
     ...[...r.onTrue, ...r.onFalse].map(a => a.device),
     ...(r.vent ? [r.vent.sensor, r.vent.than] : []),
-    ...(r.boiler ? [r.boiler.device, r.boiler.button] : []),
+    ...(r.boiler ? [r.boiler.device, ...(r.boiler.button === undefined ? [] : [r.boiler.button])] : []),
     ...(r.leak ? [...r.leak.sensors, ...r.leak.valves] : []),
     ...(r.timed ? [r.timed.button, r.timed.device] : []),
     ...(r.outside ? [r.outside.light, r.outside.sensor] : []),
@@ -151,7 +151,7 @@ const delayOk = (n: unknown): boolean => Number.isInteger(n) && (n as number) >=
  * `boilerDeviceExists` (optional) tells whether an id is a boiler device (`isBoilerDevice`), `buttonExists` a
  * wall_switch or smart_button, `gridBlockExists` a Power grid block with a power entity (boiler rules); defaults: any
  * existing device, any existing device, no check. `buttonAutoOk` (optional) tells whether the boiler's button has an
- * Auto action ('boiler-auto' otherwise; not checked for a missing device). `leakSensorExists` / `valveExists`
+ * Auto action ('boiler-auto' otherwise; not checked for a missing device or a rule without a button). `leakSensorExists` / `valveExists`
  * (optional) tell whether an id is a leak_sensor / valve device (leak rules); default = any existing device.
  * `timedButtonExists` / `timedDeviceExists` (optional) tell whether an id is a button container / a device taking 'on'
  * (timed rules); default = any existing device. `outsideLightExists` (optional) tells whether an id is a device taking
@@ -198,7 +198,7 @@ export function ruleProblems(
   const lights = all.flatMap(i => ('light' in i.source ? [i.source.light] : 'daylight' in i.source ? [i.source.daylight] : []));
   if (devices.some(id => !deviceExists(id)) || lights.some(id => !(lightSensorExists ?? deviceExists)(id))
     || (r.vent && [r.vent.sensor, r.vent.than].some(id => !(climateSensorExists ?? deviceExists)(id)))
-    || (r.boiler && (!(boilerDeviceExists ?? deviceExists)(r.boiler.device) || !(buttonExists ?? deviceExists)(r.boiler.button)
+    || (r.boiler && (!(boilerDeviceExists ?? deviceExists)(r.boiler.device) || (r.boiler.button !== undefined && !(buttonExists ?? deviceExists)(r.boiler.button))
       || (r.boiler.grid && gridBlockExists && !gridBlockExists(r.boiler.grid.block))))
     || (r.leak && (r.leak.sensors.some(id => !(leakSensorExists ?? deviceExists)(id)) || r.leak.valves.some(id => !(valveExists ?? deviceExists)(id))))
     || (r.timed && (!(timedButtonExists ?? deviceExists)(r.timed.button) || !(timedDeviceExists ?? deviceExists)(r.timed.device)))
@@ -488,11 +488,11 @@ export function timedTemplate(plan: { levels: Level[] }, zoneId: Id | null, zone
   return rule;
 }
 
-/** A boiler rule's fixed shape and data bounds; true = violated. */
+/** A boiler rule's fixed shape and data bounds; true = violated. No button = always auto (the key is left out, never empty). */
 function boilerProblem(r: Rule, b: NonNullable<Rule['boiler']>): boolean {
   if (r.vent || r.leak || r.timed || r.outside || r.beurer || r.control || r.motionLight || r.gate || r.inputs.length > 0 || r.combine !== 'any' || r.onDelay !== 0 || r.offDelay !== 0) return true;
   if (r.onTrue.length > 0 || r.onFalse.length > 0) return true;
-  if (!b.device || !b.button || b.device === b.button) return true;
+  if (!b.device || (b.button !== undefined && (!b.button || b.device === b.button))) return true;
   if (b.grid === undefined) return false;
   const g = b.grid;
   return !g.block || !isNum(g.limit) || !isNum(g.nominal) || g.limit <= 0 || g.nominal <= 0;
@@ -515,7 +515,10 @@ export function buttonHasAuto(d: Device): boolean {
 export const BOILER_LIMIT = 3000;
 export const BOILER_NOMINAL = 1400;
 
-/** The "Cost effective boiler" template: the zone's single device with control and power, its single button container, the plan's single grid block. */
+/**
+ * The "Cost effective boiler" template: the zone's single device with control and power, its single button container
+ * (none or several: no button key, always auto), the plan's single grid block.
+ */
 export function boilerTemplate(plan: { levels: Level[]; power?: PowerSchema }, zoneId: Id | null, zoneName: string | null): Rule {
   const rule = newRule(zoneId);
   rule.name = zoneId !== null && zoneName ? `Cost effective boiler ${zoneName}` : 'Cost effective boiler';
@@ -523,7 +526,7 @@ export function boilerTemplate(plan: { levels: Level[]; power?: PowerSchema }, z
   const members = level ? zoneMembers(level, zoneId as Id).filter(m => m.participates).map(m => m.device) : [];
   const devices = members.filter(isBoilerDevice);
   const buttons = members.filter(d => d.props.kind === 'wall_switch' || d.props.kind === 'smart_button');
-  rule.boiler = { device: devices.length === 1 ? devices[0].id : '', button: buttons.length === 1 ? buttons[0].id : '' };
+  rule.boiler = { device: devices.length === 1 ? devices[0].id : '', ...(buttons.length === 1 ? { button: buttons[0].id } : {}) };
   const grids = (plan.power?.blocks ?? []).filter(b => b.kind === 'grid');
   if (grids.length === 1) rule.boiler.grid = { block: grids[0].id, limit: BOILER_LIMIT, nominal: BOILER_NOMINAL };
   return rule;

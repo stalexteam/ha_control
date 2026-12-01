@@ -81,7 +81,8 @@
     // the panel has loaded its plan.
     const tool = params.get('tool'), zoneMethod = params.get('zone');
     // del=<device id>: the device delete of the Delete key (the 'delete-device' dialog when something goes with it).
-    const del = params.get('del');
+    // delWall=<wall id>: the same for a wall (the 'delete-wall' dialog when a device on it is used).
+    const del = params.get('del'), delWall = params.get('delWall');
     // rule=<id>: open that rule in the rule dialog; ruleNew=leak|condition: open a new rule from the template (with select=zone:<id>
     // the zone is the selected one). Both switch to the Automation step and wait for the first live message.
     const ruleId = params.get('rule'), ruleNew = params.get('ruleNew');
@@ -93,7 +94,7 @@
         panel.openRuleDialog(ruleNew ?? 'condition', ruleId ?? undefined);
       }, 50);
     }
-    if (params.get('render') !== 'power' && (step || select || tool || del)) {
+    if (params.get('render') !== 'power' && (step || select || tool || del || delWall)) {
       const timer = setInterval(() => {
         if (!panel.plan) return;
         clearInterval(timer);
@@ -102,6 +103,7 @@
         if (tool) panel.pickTool(tool);
         if (selection) panel.selection = selection;
         if (del) panel.requestDeleteDevice(del);
+        if (delWall) panel.requestDeleteWall(delWall);
         // hint=<block id> (with step=power): the Power step's hover hint, open on that block.
         if (params.get('hint')) panel.hint.show(params.get('hint'));
         // menu=automations: the Automation rail's "Automations" menu, open.

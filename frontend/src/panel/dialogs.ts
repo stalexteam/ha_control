@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { t } from '../i18n';
 import type { Draft } from '../editor/draft';
+import type { Pt } from '../model/types';
 
 /**
  * The one modal dialog that is open, or null. 'again' = a conflict overwrite failed too (e.g. the plan was
@@ -12,6 +13,8 @@ export type Dialog =
   | { kind: 'delete-rule'; id: string }
   /** A device delete that takes something with it (not on the plan, Power blocks / wires, rules using it). */
   | { kind: 'delete-device'; id: string }
+  /** A wall delete (Delete / Backspace; a Ctrl+click trim of the piece at `at`) that takes devices rules or the Power step use. */
+  | { kind: 'delete-wall'; id: string; at?: Pt }
   /** The rule dialog; its content lives in the panel's `ruleDraft`. */
   | { kind: 'rule' };
 
@@ -106,6 +109,8 @@ export interface ActiveDialogOpts {
   ruleUsers: string[];
   /** What a 'delete-device' dialog's device takes with it (null when the device is gone). */
   device: DeviceDelete | null;
+  /** The devices a 'delete-wall' dialog's wall takes with it that a rule or the Power step uses (none: nothing to ask). */
+  wall: DeviceDelete[];
   saving: boolean;
   message: string | null;
   restore(d: Draft): void;
@@ -114,6 +119,7 @@ export interface ActiveDialogOpts {
   confirmDelete(): void;
   confirmDeleteRule(): void;
   confirmDeleteDevice(): void;
+  confirmDeleteWall(): void;
   confirmSwitch(): void;
   overwrite(): void;
   saveAsNew(): void;
@@ -156,6 +162,14 @@ export function renderActiveDialog(o: ActiveDialogOpts): TemplateResult | typeof
         { action: 'delete-device-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDeleteDevice },
         { ...cancel, action: 'delete-device-cancel' },
       ], deviceDeleteLines(d));
+    }
+    case 'delete-wall': {
+      if (o.wall.length === 0) return nothing;
+      return renderDialog(t('delete.wall.title'), t('delete.wall.text'), [
+        { action: 'delete-wall-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDeleteWall },
+        { ...cancel, action: 'delete-wall-cancel' },
+      ], o.wall.map(d => t('delete.wall.device')
+        .replace(/\{(name|lines)\}/g, (_m, k: string) => (k === 'name' ? d.name : deviceDeleteLines(d).join(' ')))));
     }
     case 'switch':
       return renderDialog(t('switch.title'), t('switch.text'), [

@@ -135,6 +135,18 @@ describe('light motion control diagram', () => {
     expect(text(host, 'motionlight-wants')).toContain('off in 0:00');
   });
 
+  it('a stuck sensor (motion for 20 min without a break) says so and counts as clear (off tone); the tooltip has the whole text', () => {
+    const stuck: MotionLightTrace['sensors'] = [{ id: 's1', name: 'Motion kitchen', state: 'stuck' }];
+    const one = draw({ rule: bare, trace: live({ sensors: stuck }, { verdict: false }) }).host;
+    expect(text(one, 'motionlight-sensor:s1')).toBe('Motion kitchen | stuck: motion for 20 min without a break');
+    expect(cls(one, 'motionlight-sensor:s1')).toContain('off');
+    expect(cls(one, 'motionlight-sensor:s1')).not.toContain('nodata');
+    const row = draw({ trace: live({ sensors: [...stuck, { id: 's2', name: 'Motion hall', state: 'on' }] }) }).host;
+    expect(text(row, 'motionlight-sensor:s1')).toMatch(/^Motion kitchen \| stuck/);
+    expect(row.querySelector('[data-block="motionlight-sensor:s1"] title')!.textContent).toBe('Motion kitchen\nstuck: motion for 20 min without a break');
+    expect(text(row, 'motionlight-sensor:s2')).toBe('Motion hall | motion');
+  });
+
   it('motion and no data: the sensor words and tones; daylight without data; not dark', () => {
     const { host } = draw({ trace: live({ motion: true, dark: null, daylight: { state: null, detail: 'no data' }, sensors: [{ id: 's1', name: 'Motion kitchen', state: 'on' }, { id: 's2', name: 'Motion hall', state: null }] }) });
     expect(text(host, 'motionlight-sensor:s1')).toBe('Motion kitchen | motion');

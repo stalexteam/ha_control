@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach } from 'vitest';
-import { drawBox, mount, pressSave, stored, undo } from './helpers';
+import { $, drawBox, mount, press, pressSave, stored, undo } from './helpers';
 import { STORAGE_KEY } from '../../dev/mock-hass';
 import { selectionExists } from '../../src/panel/tool-factory';
 import { addBlock, newBlock, defaultPower, type PowerSchema } from '../../src/model/power';
@@ -147,7 +147,7 @@ describe('power in the plan document', () => {
     expect(flags(again.level!.devices[0])).toEqual({ inverter: false, controllable: false });
   });
 
-  it('deleting the wall of a wall-mounted inverter drops its BAT wire; one undo brings both back', async () => {
+  it('deleting the wall of a wall-mounted inverter asks first, then drops its BAT wire; one undo brings both back', async () => {
     const el = await mount();
     await drawBox(el);
     const wallId = el.level!.walls[0].id;
@@ -163,6 +163,11 @@ describe('power in the plan document', () => {
     const before = el.history!.current;
     el.selection = { kind: 'wall', id: wallId };
     expect(el.deleteSelection()).toBe(true);
+    await el.updateComplete;
+    expect(el.history!.current).toBe(before); // the inverter has Power items: the 'delete-wall' dialog asks first
+    expect([...$(el, '.dialog').querySelectorAll('p')].map(p => p.textContent!.trim())[1])
+      .toBe("Inverter: Also deleted in the Power step: 1 wire. Kept in the Power step, marked 'Device missing': 1 block.");
+    await press(el, '[data-action="delete-wall-confirm"]');
     expect(el.level!.devices).toHaveLength(0);
     expect(el.power.wires).toEqual([]);
     expect(el.power.blocks.map(b => b.id)).toContain(block.id);

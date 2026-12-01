@@ -1,6 +1,6 @@
 import { html, nothing, svg, type TemplateResult } from 'lit';
 import type { Id, Rule } from '../model/types';
-import { motionModeLast, type RuleLast, type RuleTrace } from '../live/rules-feed';
+import { motionModeLast, type MotionLightTrace, type RuleLast, type RuleTrace } from '../live/rules-feed';
 import { tone, word } from './rule-trace';
 import { FLOW_PAD as PAD, FLOW_VGAP as VGAP, PURPOSE_WIDTH, blockH, countdown, flowBlock } from './flow-block';
 import { lastLine } from './outside-trace';
@@ -47,6 +47,11 @@ const motionLast = (l: RuleLast): string => {
 
 const left = (until: number, now: number): string => countdown(Math.max(0, Math.ceil((until - now) / 1000)));
 
+/** A motion sensor's live state in words (no data: `motionLight.flow.noData`). */
+const SENSOR_WORD: Record<NonNullable<MotionLightTrace['sensors'][number]['state']>, string> = {
+  on: 'motionLight.flow.motion', off: 'motionLight.flow.clear', stuck: 'motionLight.stuck',
+};
+
 interface Blk { x: number; y: number; w: number; h: number; field: string; cls: string; lines: string[]; err?: string; tip?: string }
 type Item = Omit<Blk, 'x' | 'y' | 'w' | 'h'>;
 
@@ -68,7 +73,8 @@ export function renderMotionLightTrace(o: MotionLightTraceOpts): TemplateResult 
       const s = ml?.sensors.find(x => x.id === id);
       return {
         field: `motionlight-sensor:${id}`, cls: ml ? tone(s?.state === undefined || s.state === null ? null : s.state === 'on') : '',
-        lines: [o.deviceName(id), ml ? (s?.state === 'on' ? t('motionLight.flow.motion') : s?.state === 'off' ? t('motionLight.flow.clear') : t('motionLight.flow.noData')) : t('device.motion_sensor')],
+        // stuck = on without a break for 20 min: counts as clear (off tone)
+        lines: [o.deviceName(id), ml ? t(s?.state ? SENSOR_WORD[s.state] : 'motionLight.flow.noData') : t('device.motion_sensor')],
       };
     });
   if (d) {

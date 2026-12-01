@@ -124,15 +124,16 @@ describe('Boiler form', () => {
     expect(okBtn(el).disabled).toBe(false);
   });
 
-  it('OK is blocked on empty picks (pick hints) and a limit or boiler power not above 0', async () => {
+  it('OK is blocked on an empty boiler pick (pick hint) and a limit or boiler power not above 0; an empty button is allowed', async () => {
     const el = await open([sceneRule('rule-boiler')]);
     await edit(el, 'rule-boiler');
     expect(okBtn(el).disabled).toBe(false);
     await set(el, '[data-field="boiler-device"]', '', 'change');
     await set(el, '[data-field="boiler-button"]', '', 'change');
     expect(okBtn(el).disabled).toBe(true);
-    expect(problems(el)).toEqual(['Choose the boiler', 'Choose the button']);
+    expect(problems(el)).toEqual(['Choose the boiler']);
     await set(el, '[data-field="boiler-device"]', 'd-boiler', 'change');
+    expect(okBtn(el).disabled).toBe(false);
     await set(el, '[data-field="boiler-button"]', 'd-button-boiler', 'change');
     expect(okBtn(el).disabled).toBe(false);
     await set(el, '[data-field="boiler-limit"]', '0');
@@ -260,6 +261,47 @@ describe('Boiler form', () => {
     expect(okBtn(el).disabled).toBe(true);
     expect(q(el, '.rproblems [data-problem="boiler-auto"]').textContent)
       .toBe("This button has no Auto action: enable it in the button's properties");
+  });
+
+  it('without a button the form is valid, the Button select says none = always auto, and the saved rule has no button key', async () => {
+    const el = await open([sceneRule('rule-boiler')]);
+    await edit(el, 'rule-boiler');
+    const select = q<HTMLSelectElement>(el, '[data-field="boiler-button"]');
+    expect(select.options[0].value).toBe('');
+    expect(select.options[0].textContent).toBe('— (none)');
+    expect(q<HTMLSelectElement>(el, '[data-field="boiler-device"]').options[0].textContent).toBe('Choose...');
+    expect(q(el, '[data-note="boiler-nobutton"]').textContent).toBe('none = always auto');
+    await set(el, '[data-field="boiler-button"]', '', 'change');
+    expect('button' in el.ruleDraft!.rule.boiler!).toBe(false);
+    expect(problems(el)).toEqual([]);
+    expect(okBtn(el).disabled).toBe(false);
+    expect(q<HTMLElement>(el, '[data-block="boiler-button"]').textContent).toContain('button: none = always auto');
+    await press(el, 'button[data-action="rule-ok"]');
+    const saved = el.rules.find(r => r.id === 'rule-boiler')!;
+    expect(saved.boiler).toEqual({ device: 'd-boiler', grid: { block: 'grid', limit: 3000, nominal: 1400 } });
+    expect('button' in saved.boiler!).toBe(false);
+  });
+
+  it('with a button without an Auto action the problem stays; without a button there is none', async () => {
+    const el = await open([sceneRule('rule-boiler')], p => {
+      const d = p.levels[0].devices.find(x => x.id === 'd-button-boiler')!;
+      (d.props as { autoByDoubleToggle: boolean }).autoByDoubleToggle = false;
+    });
+    await edit(el, 'rule-boiler');
+    expect(okBtn(el).disabled).toBe(true);
+    expect(has(el, '.rproblems [data-problem="boiler-auto"]')).toBe(true);
+    await set(el, '[data-field="boiler-button"]', '', 'change');
+    expect(has(el, '.rproblems [data-problem="boiler-auto"]')).toBe(false);
+    expect(okBtn(el).disabled).toBe(false);
+  });
+
+  it('the template in a zone without a button leaves the button out and the form is valid', async () => {
+    const el = await open([], p => { p.levels[0].devices = p.levels[0].devices.filter(d => d.id !== 'd-button-boiler'); });
+    await selectZone(el, 'z-util');
+    await pickAutomation(el, 'boiler');
+    expect(el.ruleDraft!.rule.boiler).toEqual({ device: 'd-boiler', grid: { block: 'grid', limit: 3000, nominal: 1400 } });
+    expect(q<HTMLSelectElement>(el, '[data-field="boiler-button"]').value).toBe('');
+    expect(okBtn(el).disabled).toBe(false);
   });
 
   it('Cancel leaves rules untouched; one undo reverts an OK', async () => {

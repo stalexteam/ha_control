@@ -310,6 +310,13 @@ function boilerPlan(): Plan {
   return p;
 }
 
+/** Scene `boiler-nobutton`: the limited boiler rule without a button (always auto), heating within the limit. */
+function boilerNoButtonPlan(): Plan {
+  const p = boilerPlan();
+  delete p.rules!.find(r => r.id === 'rule-boiler')!.boiler!.button;
+  return p;
+}
+
 const BOILER_RULES: Record<string, RuleTrace> = {
   ...ROOM_RULES,
   'rule-boiler': {
@@ -940,6 +947,7 @@ export const SCENES: Record<string, Scene> = {
   'leak-na': { plans: [leakPlan()], rulesFrame: { ...ROOM_RULES, 'rule-leakp': LEAK_NA } },
   'boiler-limit': { plans: [boilerPlan()], rulesFrame: BOILER_LIMIT_RULES },
   'boiler-heat': { plans: [boilerPlan()], rulesFrame: BOILER_HEAT_RULES },
+  'boiler-nobutton': { plans: [boilerNoButtonPlan()], rulesFrame: BOILER_HEAT_RULES },
   'boiler-settling': { plans: [boilerPlan()], rulesFrame: BOILER_SETTLING_RULES },
   timed: { plans: [timedPlan()], rulesFrame: TIMED_IDLE },
   'timed-run': { plans: [timedPlan()], rulesFrame: TIMED_RUN },

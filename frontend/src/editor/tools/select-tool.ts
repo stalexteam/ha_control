@@ -1,7 +1,6 @@
 import type { Id, Level, Pt } from '../../model/types';
 import { detachWallEnd, finalize, mergeNodes, moveNode, moveWall } from '../../model/ops';
 import { moveOpening } from '../../model/openings';
-import { trimWall } from '../../model/trim';
 import { snap, type SnapResult } from '../../geometry/snap';
 import { nodePos, wallFrame, wallLocal } from '../../geometry/walls';
 import { sub } from '../../geometry/vec';
@@ -98,7 +97,7 @@ export function createSelectTool(ctx: ToolContext): Tool {
       const trimmed = e.ctrl ? wallAt(level, e.pt, ctx.tolMm()) : null;
       if (trimmed) {
         setSel(null);
-        ctx.commit(trimWall(level, trimmed, e.pt));
+        ctx.trimWall(trimmed, e.pt);
         return;
       }
       if (zones.press(e)) return;

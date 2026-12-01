@@ -1,5 +1,6 @@
 import { deviceDefaults, emptyLevel, type Level } from '../../src/model/types';
 import { defaultZoneName } from '../../src/panel/next-object';
+import { trimWall } from '../../src/model/trim';
 import type { Selection, ToolContext } from '../../src/editor/tools/types';
 
 /** Minimal ToolContext: keeps the level and the selection in memory and records every commit. */
@@ -11,6 +12,8 @@ export function fakeContext(level?: Level): ToolContext & { commits: Level[] } {
     commits,
     level: () => current,
     commit: (next: Level) => { current = next; commits.push(next); },
+    // the panel may ask first (used devices on the piece); here the trim always commits
+    trimWall: (id, at) => { current = trimWall(current, id, at); commits.push(current); },
     power: () => ({ blocks: [], wires: [] }),
     commitPower: () => {},
     scale: () => 0.5,

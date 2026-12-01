@@ -143,15 +143,15 @@ export interface ControlTrace {
 }
 
 /**
- * A light motion control rule's state: the `mode` (the verdict is null in manual), `motion` any sensor on, every sensor with its
- * state (null = no data), `dark` null without a daylight sensor, `daylight` the sensor's debounced state with its reading,
+ * A light motion control rule's state: the `mode` (the verdict is null in manual), `motion` any sensor on (not stuck), every sensor with its
+ * state (null = no data; `stuck` = on without a break for 20 min, counted as clear), `dark` null without a daylight sensor, `daylight` the sensor's debounced state with its reading,
  * `light` null = no data; `offAt` = epoch ms the light goes off (only while an off is pending), `minUntil` = epoch ms the
  * minimum on time ends (only while it runs), `autoAt` = epoch ms auto returns (only in manual with "Auto again after").
  */
 export interface MotionLightTrace {
   mode: 'auto' | 'manual';
   motion: boolean;
-  sensors: { id: Id; name: string; state: 'on' | 'off' | null }[];
+  sensors: { id: Id; name: string; state: 'on' | 'off' | 'stuck' | null }[];
   dark: boolean | null;
   daylight?: { state: string | null; detail: string };
   light: 'on' | 'off' | null;

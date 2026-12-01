@@ -31,7 +31,7 @@ const setProps = (o: BindingPropsOpts, d: Device, patch: Partial<DeviceProps>): 
   commit(o, setDeviceProps(o.level, d.id, patch));
 
 /** A labelled checkbox in its own block between role sections; a refused change puts it back on the model value. */
-function check(field: string, label: string, value: boolean, on: (v: boolean) => boolean): TemplateResult {
+export function check(field: string, label: string, value: boolean, on: (v: boolean) => boolean): TemplateResult {
   return html`<div class="cflag">${row(label, html`<input type="checkbox" data-field=${field} .checked=${fieldValue(value)}
     @change=${(e: Event) => {
       const el = e.target as HTMLInputElement;

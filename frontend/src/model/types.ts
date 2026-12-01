@@ -87,8 +87,8 @@ export const defaultsMode = (mode: DevicePlacement['mode']): 'wall' | 'free' => 
 export const FAN_DIAMETERS = [100, 125, 150] as const;
 export type FanDiameter = typeof FAN_DIAMETERS[number];
 export type DeviceProps =
-  | { kind: 'ceiling_light'; shape: 'round' | 'linear' | 'spot'; diameter: number; length: number; width: number; poolRadius: number | null; brightness?: number }
-  | { kind: 'wall_light'; coneAngle: number; coneRange: number; brightness?: number }
+  | { kind: 'ceiling_light'; shape: 'round' | 'linear' | 'spot'; diameter: number; length: number; width: number; poolRadius: number | null; brightness?: number; repeatOff?: true }
+  | { kind: 'wall_light'; coneAngle: number; coneRange: number; brightness?: number; repeatOff?: true }
   | { kind: 'motion_sensor'; zoneAngle: number; zoneRange: number }
   | { kind: 'exhaust_fan'; diameter: FanDiameter }
   // A climate sensor's reading applies to the zones containing it (its stage-2a `zoneIds` is retired).
@@ -183,8 +183,8 @@ export interface Rule {
   inputs: RuleInput[]; onDelay: number; offDelay: number; onTrue: RuleAction[]; onFalse: RuleAction[];
   /** Wet zone ventilation: sensor vs than (climate sensors), % absolute-humidity margins; inputs stay empty, offDelay is the run-on. */
   vent?: { sensor: Id; than: Id; above: number; below: number };
-  /** Boiler: device (control + power), button container, optional grid power limit; inputs/actions stay empty. */
-  boiler?: { device: Id; button: Id; grid?: { block: Id; limit: number; nominal: number } };
+  /** Boiler: device (control + power), optional button container (none = always auto), optional grid power limit; inputs/actions stay empty. */
+  boiler?: { device: Id; button?: Id; grid?: { block: Id; limit: number; nominal: number } };
   /** Leak protection: leak sensors (any wet) close the valves, and keep them closed while wet; inputs/actions stay empty. */
   leak?: { sensors: Id[]; valves: Id[] };
   /** Timed switch: a button container starts a timed run of a device (invert: off for the duration, then on); inputs/actions stay empty. */
