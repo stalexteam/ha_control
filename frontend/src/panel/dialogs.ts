@@ -76,6 +76,12 @@ export interface DeviceDelete {
   users: string[];
 }
 
+/**
+ * What deleting a wall takes with it: `piece` = a Ctrl+click trim that removes only a piece of it; `devices` = the
+ * devices on what goes that a rule or the Power step uses (deviceDeleteAsks; none: nothing to ask).
+ */
+export interface WallDelete { piece: boolean; devices: DeviceDelete[] }
+
 /** True when a delete of the device must be confirmed: it is not on the plan, has Power blocks / wires, or a rule uses it. */
 export const deviceDeleteAsks = (d: DeviceDelete): boolean =>
   d.unplaced || d.blocksGone + d.wiresGone + d.blocksKept > 0 || d.users.length > 0;
@@ -109,8 +115,8 @@ export interface ActiveDialogOpts {
   ruleUsers: string[];
   /** What a 'delete-device' dialog's device takes with it (null when the device is gone). */
   device: DeviceDelete | null;
-  /** The devices a 'delete-wall' dialog's wall takes with it that a rule or the Power step uses (none: nothing to ask). */
-  wall: DeviceDelete[];
+  /** What a 'delete-wall' dialog's wall delete takes with it (null when the wall is gone). */
+  wall: WallDelete | null;
   saving: boolean;
   message: string | null;
   restore(d: Draft): void;
@@ -164,11 +170,12 @@ export function renderActiveDialog(o: ActiveDialogOpts): TemplateResult | typeof
       ], deviceDeleteLines(d));
     }
     case 'delete-wall': {
-      if (o.wall.length === 0) return nothing;
-      return renderDialog(t('delete.wall.title'), t('delete.wall.text'), [
+      const w = o.wall;
+      if (!w || w.devices.length === 0) return nothing;
+      return renderDialog(t(w.piece ? 'delete.wall.pieceTitle' : 'delete.wall.title'), t(w.piece ? 'delete.wall.pieceText' : 'delete.wall.text'), [
         { action: 'delete-wall-confirm', label: t('delete.confirm'), primary: true, onClick: o.confirmDeleteWall },
         { ...cancel, action: 'delete-wall-cancel' },
-      ], o.wall.map(d => t('delete.wall.device')
+      ], w.devices.map(d => t('delete.wall.device')
         .replace(/\{(name|lines)\}/g, (_m, k: string) => (k === 'name' ? d.name : deviceDeleteLines(d).join(' ')))));
     }
     case 'switch':

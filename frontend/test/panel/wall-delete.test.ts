@@ -48,9 +48,10 @@ async function selectWall(el: PlanStudioPanel, id: string): Promise<void> {
   await el.updateComplete;
 }
 
-async function ctrlClick(el: PlanStudioPanel, x: number, y: number): Promise<void> {
+async function ctrlClick(el: PlanStudioPanel, x: number, y: number, selected?: string): Promise<void> {
   $<HTMLButtonElement>(el, 'button[data-tool="select"]').click();
   await el.updateComplete;
+  if (selected) await selectWall(el, selected);
   pointer(el, 'pointerdown', x, y, 0, { ctrlKey: true });
   pointer(el, 'pointerup', x, y, 0, { ctrlKey: true });
   await el.updateComplete;
@@ -135,20 +136,31 @@ describe('deleting a wall with devices on it', () => {
     expect(devices(el)).toEqual(['sw']);
   });
 
-  it('Ctrl+click trim that removes a piece with a rule-used switch asks first; Cancel keeps all; confirm trims in one step', async () => {
+  it('Ctrl+click trim that removes a piece with a rule-used switch asks first; Cancel / Esc keep all and the selection; confirm trims in one step', async () => {
     seed([onWall('sw', 'Switch hall', 'wall_switch', 'w0', 1000), onWall('far', 'Far switch', 'wall_switch', 'w0', 3000)], undefined, [switchRule], teeLevel());
     const el = await mount();
     const before = el.history!.current;
-    await ctrlClick(el, 1000, 0);
+    await ctrlClick(el, 1000, 0, 'w2');
     expect(el.history!.current).toBe(before);
-    expect(dialogText(el).lines).toEqual([
-      'Delete the wall with the devices mounted on it? You can undo this until you save.',
-      'Switch hall: Used by rules: Hall light — they stop working until another device is picked.',
-    ]);
+    expect(dialogText(el)).toEqual({
+      title: 'Delete wall piece',
+      lines: [
+        'Delete this piece of the wall with the devices mounted on it? You can undo this until you save.',
+        'Switch hall: Used by rules: Hall light — they stop working until another device is picked.',
+      ],
+    });
+    expect(el.selection).toEqual({ kind: 'wall', id: 'w2' }); // nothing decided yet
     await press(el, '[data-action="delete-wall-cancel"]');
     expect(el.history!.current).toBe(before);
-    await ctrlClick(el, 1000, 0);
+    expect(el.selection).toEqual({ kind: 'wall', id: 'w2' });
+    await ctrlClick(el, 1000, 0, 'w2');
+    key(el, 'keydown', 'Escape');
+    await el.updateComplete;
+    expect(noDialog(el)).toBe(true);
+    expect(el.selection).toEqual({ kind: 'wall', id: 'w2' });
+    await ctrlClick(el, 1000, 0, 'w2');
     await press(el, '[data-action="delete-wall-confirm"]');
+    expect(el.selection).toBeNull(); // the trim happened: as after a trim without a question
     expect(devices(el)).toEqual(['far']); // the switch on the kept part stays
     // the piece 0..2000 of w0 is gone, the rest of it stays (now from the T-node)
     expect(el.level!.walls.find(w => w.id === 'w0')).toMatchObject({ a: 'n4', b: 'n1' });
@@ -156,11 +168,22 @@ describe('deleting a wall with devices on it', () => {
     expect(el.history!.current).toBe(before);
   });
 
-  it('a Ctrl+click trim whose piece holds no used device trims at once', async () => {
-    seed([onWall('sw', 'Switch hall', 'wall_switch', 'w0', 3000)], undefined, [switchRule], teeLevel());
+  it('a Ctrl+click trim that takes the whole wall (no cut on it) asks as a wall delete', async () => {
+    seed([onWall('sw', 'Switch hall', 'wall_switch', 'w0', 1000)], undefined, [switchRule]);
     const el = await mount();
     await ctrlClick(el, 1000, 0);
+    expect(dialogText(el).title).toBe('Delete wall');
+    expect(dialogText(el).lines[0]).toBe('Delete the wall with the devices mounted on it? You can undo this until you save.');
+    await press(el, '[data-action="delete-wall-confirm"]');
+    expect(walls(el)).toEqual(['w1', 'w2', 'w3']);
+  });
+
+  it('a Ctrl+click trim whose piece holds no used device trims at once and clears the selection', async () => {
+    seed([onWall('sw', 'Switch hall', 'wall_switch', 'w0', 3000)], undefined, [switchRule], teeLevel());
+    const el = await mount();
+    await ctrlClick(el, 1000, 0, 'w2');
     expect(noDialog(el)).toBe(true);
+    expect(el.selection).toBeNull();
     expect(devices(el)).toEqual(['sw']);
     expect(el.level!.walls.find(w => w.id === 'w0')).toMatchObject({ a: 'n4', b: 'n1' });
   });

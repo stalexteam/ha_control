@@ -26,10 +26,10 @@ export interface ToolContext {
   /** Pushes `next` to History and marks the document dirty. */
   commit(next: Level): void;
   /**
-   * Ctrl+click trim: removes the wall's piece at `at` (trimWall) with the devices on it; the panel asks first when one of
-   * them is used by a rule or the Power step.
+   * Ctrl+click trim: removes the wall's piece at `at` (trimWall) with the devices on it; true when done at once, false
+   * when the panel asks first (one of them is used by a rule or the Power step) or nothing happened.
    */
-  trimWall(wallId: Id, at: Pt): void;
+  trimWall(wallId: Id, at: Pt): boolean;
   /** The power schematic (a default one while the plan has none). */
   power(): PowerSchema;
   /** Pushes `next` to the shared History and marks the document dirty. */

@@ -13,7 +13,7 @@ export function fakeContext(level?: Level): ToolContext & { commits: Level[] } {
     level: () => current,
     commit: (next: Level) => { current = next; commits.push(next); },
     // the panel may ask first (used devices on the piece); here the trim always commits
-    trimWall: (id, at) => { current = trimWall(current, id, at); commits.push(current); },
+    trimWall: (id, at) => { current = trimWall(current, id, at); commits.push(current); return true; },
     power: () => ({ blocks: [], wires: [] }),
     commitPower: () => {},
     scale: () => 0.5,

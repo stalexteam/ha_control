@@ -41,7 +41,7 @@ import { renderTracker, trackerLive } from './tracker';
 import { panelStyles, paletteVars } from './styles';
 import { fitRect, fitView, renderGrid, revealPt, screenToMm, type View } from './viewport';
 import { EditorInput } from './input';
-import { deviceDeleteAsks, renderActiveDialog, renderDraftBanner, type DeviceDelete, type Dialog } from './dialogs';
+import { deviceDeleteAsks, renderActiveDialog, renderDraftBanner, type DeviceDelete, type Dialog, type WallDelete } from './dialogs';
 import { DraftStore, type Draft } from '../editor/draft';
 import { ContainerFeed } from '../live/container-feed';
 import { ruleModeBubbles } from '../live/rule-mode';
@@ -688,34 +688,48 @@ export class PlanStudioPanel extends LitElement {
   }
 
   /**
-   * The devices deleting the wall takes with it (the piece at `at` for a Ctrl+click trim) that must be confirmed: used by
-   * a rule or with Power blocks / wires (deviceDeleteAsks). Empty when nothing needs asking or the wall is gone.
+   * What deleting the wall (the piece at `at` for a Ctrl+click trim) takes with it: whether only a piece goes, and the
+   * devices on what goes that must be confirmed (used by a rule or with Power blocks / wires: deviceDeleteAsks). Null
+   * when the wall is gone.
    */
-  wallDelete(id: Id, at?: Pt): DeviceDelete[] {
+  wallDelete(id: Id, at?: Pt): WallDelete | null {
     const level = this.level;
-    if (!level?.walls.some(w => w.id === id)) return [];
-    const kept = new Set(cutWall(level, id, at).devices.map(d => d.id));
-    return level.devices.filter(d => !kept.has(d.id)).map(d => this.deviceDelete(d.id))
+    if (!level?.walls.some(w => w.id === id)) return null;
+    const next = cutWall(level, id, at);
+    const kept = new Set(next.devices.map(d => d.id));
+    const devices = level.devices.filter(d => !kept.has(d.id)).map(d => this.deviceDelete(d.id))
       .filter((x): x is DeviceDelete => x !== null && deviceDeleteAsks(x));
+    return { piece: next.walls.some(w => w.id === id), devices };
   }
 
   /**
    * Deletes a wall (Delete / Backspace) or trims its piece at `at` (Ctrl+click) with the devices mounted on what goes.
-   * When one of them is used by a rule or has Power blocks / wires, the 'delete-wall' dialog names them first.
+   * When one of them is used by a rule or has Power blocks / wires, the 'delete-wall' dialog names them first. True
+   * when done at once.
    */
-  requestDeleteWall(id: Id, at?: Pt): void {
+  requestDeleteWall(id: Id, at?: Pt): boolean {
     const level = this.level;
-    if (!level?.walls.some(w => w.id === id) || this.switching) return;
-    if (this.wallDelete(id, at).length > 0) this.dialog = { kind: 'delete-wall', id, ...(at ? { at } : {}) };
-    else this.commit(cutWall(level, id, at));
+    const info = this.wallDelete(id, at);
+    if (!level || !info || this.switching) return false;
+    if (info.devices.length > 0) {
+      this.dialog = { kind: 'delete-wall', id, ...(at ? { at } : {}) };
+      return false;
+    }
+    this.commit(cutWall(level, id, at));
+    return true;
   }
 
-  /** Deletes the wall a 'delete-wall' dialog asked about, in one undo step (undoable until the plan is saved). */
+  /**
+   * Deletes the wall a 'delete-wall' dialog asked about, in one undo step (undoable until the plan is saved); a trim
+   * clears the selection as a trim done at once does.
+   */
   private confirmDeleteWall(): void {
     const d = this.dialog;
     this.dialog = null;
     const level = this.level;
-    if (d?.kind === 'delete-wall' && level?.walls.some(w => w.id === d.id)) this.commit(cutWall(level, d.id, d.at));
+    if (d?.kind !== 'delete-wall' || !level?.walls.some(w => w.id === d.id)) return;
+    if (d.at) this.ctx.select(null);
+    this.commit(cutWall(level, d.id, d.at));
   }
 
   /** What deleting the device takes with it (Power blocks and wires, rules using it); null when it is not on the edited level. */
@@ -925,7 +939,7 @@ export class PlanStudioPanel extends LitElement {
       ruleName: this.dialog?.kind === 'delete-rule' ? this.rules.find(r => r.id === (this.dialog as { id: string }).id)?.name ?? '' : '',
       ruleUsers: this.dialog?.kind === 'delete-rule' ? ruleUsers(this.rules, this.dialog.id).map(r => r.name) : [],
       device: this.dialog?.kind === 'delete-device' ? this.deviceDelete(this.dialog.id) : null,
-      wall: this.dialog?.kind === 'delete-wall' ? this.wallDelete(this.dialog.id, this.dialog.at) : [],
+      wall: this.dialog?.kind === 'delete-wall' ? this.wallDelete(this.dialog.id, this.dialog.at) : null,
       saving: this.save.state === 'saving', message: this.save.errorMessage,
       restore: d => this.session.restoreDraft(d), discard: d => this.session.discardDraft(d), startNew: () => this.session.startNewPlan(),
       confirmDelete: () => { void this.session.confirmDelete(); }, confirmDeleteRule: () => this.confirmDeleteRule(),

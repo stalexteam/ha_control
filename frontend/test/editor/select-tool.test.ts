@@ -208,6 +208,22 @@ describe('select tool', () => {
     expect(sel[sel.length - 1]).toEqual({ kind: 'wall', id: top.id });
   });
 
+  it('a Ctrl+click trim the panel asks about first keeps the selection (the panel clears it once the trim happens)', () => {
+    const b = box();
+    const ctx = fakeContext(b);
+    const sel: unknown[] = [];
+    ctx.select = s => { sel.push(s); };
+    const asked: unknown[] = [];
+    ctx.trimWall = (id, at) => { asked.push([id, at]); return false; };
+    const t = createSelectTool(ctx);
+    click(t, 2000, 0);
+    const before = sel.length;
+    t.down(ev(500, 0, { ctrl: true })); t.up(ev(500, 0, { ctrl: true }));
+    expect(asked).toEqual([[b.walls[0].id, { x: 500, y: 0 }]]);
+    expect(sel).toHaveLength(before);
+    expect(ctx.commits).toHaveLength(0);
+  });
+
   /** Host H (0,0)-(6000,0) with stems S1 and S2 hosted at x = 2000 and 4000, 200 mm thick; S1 is listed first. */
   const junctions = (): Level => ({
     ...empty(),

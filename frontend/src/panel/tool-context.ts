@@ -24,8 +24,11 @@ export interface ToolHost {
   fieldNotice: string | null;
   mode: string;
   commit(next: Level): void;
-  /** Deletes a wall, or trims its piece at `at`; asks first when it takes devices a rule or the Power step uses. */
-  requestDeleteWall(id: Id, at?: Pt): void;
+  /**
+   * Deletes a wall, or trims its piece at `at`; asks first when it takes devices a rule or the Power step uses. True
+   * when done at once.
+   */
+  requestDeleteWall(id: Id, at?: Pt): boolean;
   readonly power: PowerSchema;
   commitPower(next: PowerSchema): void;
   /** Power step: the device the Device tool places next (armed in the device list). */

@@ -10,7 +10,7 @@ function host(): ToolHost {
     history: null, view: { x: 0, y: 0, scale: 0.1 }, grid: true, wallType: 'partition', thickness: 250, boxMeasure: 'axis',
     nextProps: {} as ToolHost['nextProps'], nextObj: initialNext(), selection: null, notice: 'x', fieldNotice: 'f', mode: 'plan',
     commit: () => {}, power: { blocks: [], wires: [] }, commitPower: () => {},
-    placeDeviceId: null, setPowerPosition: () => {}, pickTool: () => {}, requestDeleteWall: () => {},
+    placeDeviceId: null, setPowerPosition: () => {}, pickTool: () => {}, requestDeleteWall: () => true,
   };
 }
 
@@ -83,8 +83,8 @@ describe('createToolContext', () => {
   it('a Ctrl+click trim goes to the host with the wall and the point (it may ask before deleting used devices)', () => {
     const h = host();
     const calls: unknown[] = [];
-    h.requestDeleteWall = (id, at) => { calls.push([id, at]); };
-    createToolContext(h).trimWall('w0', { x: 10, y: 20 });
+    h.requestDeleteWall = (id, at) => { calls.push([id, at]); return false; };
+    expect(createToolContext(h).trimWall('w0', { x: 10, y: 20 })).toBe(false);
     expect(calls).toEqual([['w0', { x: 10, y: 20 }]]);
   });
 

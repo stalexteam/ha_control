@@ -96,8 +96,8 @@ export function createSelectTool(ctx: ToolContext): Tool {
       const level = ctx.level();
       const trimmed = e.ctrl ? wallAt(level, e.pt, ctx.tolMm()) : null;
       if (trimmed) {
-        setSel(null);
-        ctx.trimWall(trimmed, e.pt);
+        // Cleared only when the trim is done: a trim the panel asks about keeps the selection until confirmed.
+        if (ctx.trimWall(trimmed, e.pt)) setSel(null);
         return;
       }
       if (zones.press(e)) return;

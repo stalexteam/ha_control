@@ -282,6 +282,21 @@ describe('Boiler form', () => {
     expect('button' in saved.boiler!).toBe(false);
   });
 
+  it('the hint and the shape problem are true with and without a button', async () => {
+    const el = await open([sceneRule('rule-boiler')]);
+    await edit(el, 'rule-boiler');
+    const hint = q<HTMLElement>(el, '.rsettings p.muted').textContent!;
+    expect(hint).toBe('With a button, a press switches the boiler by hand (manual) and its Auto action starts auto; in auto it heats '
+      + 'until its power drops to 0 W, then the mode returns to manual. Without a button the rule is always in auto: the relay stays '
+      + "on after the water is hot (the boiler's own thermostat does the rest), and a relay switched by other means is switched back. "
+      + 'With a power limit the boiler is off while the grid has no data or the grid power plus the boiler power would exceed the '
+      + 'limit, and 15 s after that.');
+    await set(el, '[data-field="boiler-button"]', '', 'change');
+    await set(el, '[data-field="boiler-limit"]', '0');
+    expect(problems(el)).toEqual(['Boiler: a boiler (a button is optional; a picked one must not be the boiler and needs an Auto '
+      + 'action); Limit and Boiler power above 0 W.']);
+  });
+
   it('with a button without an Auto action the problem stays; without a button there is none', async () => {
     const el = await open([sceneRule('rule-boiler')], p => {
       const d = p.levels[0].devices.find(x => x.id === 'd-button-boiler')!;
