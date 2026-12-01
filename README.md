@@ -46,7 +46,7 @@ Purpose-built rules with short forms, for common jobs:
 - **Wet zone ventilation** — a fan driven by the absolute humidity difference between two climate sensors.
 - **Leak protection** — closes valves while a leak sensor is wet.
 - **Timed switch** — a button that runs a device for N minutes.
-- **Cost effective boiler** — heats in auto mode, yields to a grid power limit and blackouts.
+- **Cost effective boiler** — heats in auto mode, yields to a grid power limit and blackouts; with a button for manual / auto, or without one (always auto).
 - **Beurer heater** — keeps a heating pad on while a chosen device (a PC, for example) draws power, and re-powers the pad before its own auto-off.
 
 Rules can also **announce**: say a text through a text-to-speech entity, play a media file, or send a push notification.
