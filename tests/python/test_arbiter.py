@@ -531,6 +531,37 @@ def test_f2_a_kept_off_is_paid_once_and_not_when_the_device_is_off_already():
     assert w.calls == []
 
 
+@pytest.mark.parametrize("kept", ["vent lets go", "run ends"])
+def test_an_unload_pays_no_kept_off(kept):
+    """Review fix E3: an unload (entry reload, HA stop) sends no device command: an off kept back while another rule
+    held the fan is not paid (nobody holds once no rule is left), the holds are dropped."""
+    w = world()
+    w.start()
+    w.set("fan.vent", "on", own=True)
+    w.wet()
+    if kept == "vent lets go":
+        w.dry()  # the vent's off is kept back by the run
+    else:
+        w.advance(1000 + 10 * MIN)  # the run's off is kept back by the vent
+    owed = w.engine._holds["fan.vent"].owed
+    assert owed == (("p", "vr") if kept == "vent lets go" else ("p", "r"))
+    w.calls.clear()
+    w.engine.load_plans([], unload=True)
+    assert w.calls == [] and w.engine._holds == {}
+
+
+def test_a_save_deleting_every_rule_still_pays_the_kept_off():
+    """Not an unload: the holder gone -> the kept off is paid (as test_f2_deleting_the_last_holder_pays_the_kept_off)."""
+    w = world()
+    w.start()
+    w.set("fan.vent", "on", own=True)
+    w.wet()
+    w.advance(1000 + 10 * MIN)  # the run's off is kept back by the vent
+    w.calls.clear()
+    w.load([])
+    assert w.calls == [OFF]
+
+
 def test_releases_at_load_run_after_the_new_rules_are_evaluated():
     """B5: one Save deletes the running timed rule and edits the wet vent rule: no off-then-on."""
     w = world(wc=WET)

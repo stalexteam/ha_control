@@ -785,8 +785,8 @@ class RuleEngine:
         pauses: the stored outside light pauses {plan id: {rule id: end epoch s}}, restored likewise.
         motion_modes: the stored motion light rules in manual {plan id: {rule id: {mode, since, by}}}, restored likewise
             (only a record with "by": "button").
-        unload: the integration stops: no device is switched (boiler relays and running timed devices stay as they are;
-        the modes and runs are restored on the next start)."""
+        unload: the integration stops: no device is switched (boiler relays and running timed devices stay as they are,
+        an off kept back by the holder slots is not paid; the modes and runs are restored on the next start)."""
         old = self._rules
         if modes is not None:
             self._modes = {
@@ -887,7 +887,8 @@ class RuleEngine:
             for t in finished:
                 if t.eid not in self._deferred:
                     self._finish(t)
-            self._pay_offs()
+            if not unload:  # with no rule left nobody holds: an owed off would be paid (the holds are dropped below)
+                self._pay_offs()
         finally:
             self._loading = False
         deferred, self._deferred = self._deferred, []
@@ -2008,8 +2009,8 @@ class RuleEngine:
         if rule.verdict is None:
             if m.entered:  # entering auto: a fresh decision at once
                 self._motion_enter(rule)
-            else:  # rule start, the light back from no data: take the light as it is
-                self._motion_hold(rule, m.state(self._lookup) == "on")
+            else:  # rule start, the light back from no data: take the light as it is (an own off on its way: off)
+                self._motion_hold(rule, m.state(self._lookup) == "on" and not self._own_off_on_way(rule))
         elif change == "end":  # blocking ended: a fresh decision at once, as entering auto
             self._motion_enter(rule, "unblocked")
         elif day and rule.verdict is True:  # the daylight came: a held light goes off at once
@@ -2046,6 +2047,16 @@ class RuleEngine:
         if on and note:
             rule.last, rule.failed = {"action": "on", "target": m.label, "at": int(self._now() * 1000),
                                       "reason": "found on", "sent": False}, None
+
+    def _own_off_on_way(self, rule: _Rule) -> bool:
+        """The rule's last slot command for its light is an off sent less than ON_WAY s ago that the light has not
+        confirmed yet: a reading on is stale (taken as found on, the late off would be swallowed as the rule's own echo
+        with the verdict left true and the next motion would switch nothing on)."""
+        m = rule.motion_light
+        assert m is not None and m.eid is not None
+        hold = self._holds.get(m.eid)
+        return (hold is not None and hold.by == rule.key and hold.cmd == "off" and not hold.confirmed
+                and not hold.waiting and self._now() - hold.sent_at < ON_WAY)
 
     def _motion_values(self, rule: _Rule) -> "list[bool | None]":
         """The values of a motion light rule's inputs after NOT (the blocker's is negated for "is on")."""

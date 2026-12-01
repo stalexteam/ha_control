@@ -109,8 +109,9 @@ def countdown(seconds: float) -> str:
 
 
 class Daylight:
-    """The debounced state of one sensor: the first raw state (or any after no data) is accepted at once; a different
-    raw state only after it has held `debounce` s (a change back cancels it); no data is accepted at once."""
+    """The debounced state of one sensor: the first raw state (or any after no data) is accepted at once; once the raw
+    state has been away from the current one for `debounce` s (counted from the moment it left, whatever other states
+    it went through) the raw state of that moment is accepted (a change back cancels it); no data is accepted at once."""
 
     def __init__(self, device: dict) -> None:
         self.device = device
@@ -120,8 +121,8 @@ class Daylight:
         self.sig = (bound(device, "illuminance"), bound(device, "sun"), tuple(sorted(self.props.items())))
         self.state: str | None = None  # debounced
         self.reading = "no data"  # of the current raw state
-        self.to: str | None = None  # pending: the raw state waiting to be accepted
-        self.due: float | None = None  # pending: epoch s it is accepted at
+        self.to: str | None = None  # pending: the raw state waiting to be accepted (the latest one away from `state`)
+        self.due: float | None = None  # pending: epoch s it is accepted at (`debounce` s after the raw state left)
         self.cancel: Callable[[], None] | None = None  # pending: its timer
 
     def step(self, raw: "str | None", reading: str, now: float) -> bool:
@@ -131,9 +132,9 @@ class Daylight:
             self.stop()
             self.state = raw
             return False
-        if raw == self.to:
-            return False  # still holding
-        self.stop()
+        if self.to is not None:
+            self.to = raw  # still away: the timer stands, the latest raw state is the one accepted
+            return False
         self.to, self.due = raw, now + self.props["debounce"]
         return True
 

@@ -1180,6 +1180,52 @@ def test_changed_save_holds_a_light_on():
     assert w.calls == [OFF] and w.ml()["mode"] == "auto"
 
 
+def off_on_its_way():
+    """Lit; the motion ended and the off delay sent the off at T0 + 180; at T0 + 181 the lamp still reads on."""
+    w = lit()
+    w.pir("off")
+    w.advance(T0 + 180)
+    assert w.calls == [OFF] and w.tr()["verdict"] is False
+    w.advance(T0 + 181)
+    return w
+
+
+def test_a_start_while_the_own_off_is_on_its_way_finds_the_light_off():
+    """Review fix E1: the rule starts anew (a changed Save, the lamp back from no data) while its own off is on its
+    way: the lamp's stale on is no "found on", so the late off is not swallowed with the verdict left true and the
+    next motion switches the light on."""
+    for start in ("save", "back"):
+        w = off_on_its_way()
+        if start == "save":
+            w.load([ml_rule(off=120)])  # changed, same light and buttons
+        else:
+            w.light("unavailable")
+            w.light("on")  # back with the stale reading
+        t = w.tr()
+        assert t["verdict"] is False and t["last"]["action"] == "off" and w.calls == [OFF], start
+        w.light("off", own=True)  # the off arrives
+        assert w.tr()["verdict"] is False, start
+        w.advance(T0 + 186)
+        w.pir("on")
+        assert w.calls == [OFF, ON] and w.tr()["verdict"] is True, start
+
+
+def test_a_start_after_the_own_off_had_its_time_takes_the_light_as_it_is():
+    """The off on its way counts only inside ON_WAY: later the lamp reading on is found on (held, off after the off
+    delay); a confirmed off does not count either (switched on elsewhere since)."""
+    w = off_on_its_way()
+    w.advance(T0 + 190)
+    w.load([ml_rule(off=120)])
+    assert w.tr()["verdict"] is True and w.tr()["last"]["reason"] == "found on"
+    w.advance(T0 + 310)
+    assert w.calls == [OFF, OFF]
+    w = off_on_its_way()
+    w.light("off", own=True)
+    w.light("on")  # by hand: found on, held
+    w.load([ml_rule(off=120)])
+    assert w.tr()["verdict"] is True and w.tr()["last"]["reason"] == "found on"
+
+
 def test_disabled_or_deleted_sends_nothing():
     w = lit([ml_rule(auto_after=10)])
     w.pir("off")

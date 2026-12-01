@@ -223,17 +223,97 @@ def test_a_new_reading_of_the_pending_state_keeps_the_timer():
     assert trace(w)["verdict"] is True
 
 
-def test_a_third_state_restarts_the_hold():
+def test_a_third_state_keeps_the_count_from_leaving():
+    """Review fix E2 (was: a third state restarts the hold): the debounce counts from the moment the raw state left
+    the current one; the raw state at its end is accepted."""
     w = World(sensor__lux=lux(30))
     w.engine.load_plans([plan([sensor()], [rule("r", [day_in("ls", "dark")])])])
     t0 = w.t
-    w.set("sensor.lux", "60")  # day pending
+    w.set("sensor.lux", "60")  # day pending: left twilight
     w.advance(t0 + 30)
-    w.set("sensor.lux", "5")  # night pending from now
-    w.advance(t0 + 89)
+    w.set("sensor.lux", "5")  # night: still away
+    assert trace(w)["inputs"][0]["detail"] == "twilight, 5 lx (night in 0:30)"
+    assert trace(w)["inputs"][0]["until"] == int((t0 + 60) * 1000)
+    w.advance(t0 + 59)
     assert trace(w)["inputs"][0]["detail"].startswith("twilight, 5 lx (night in")
-    w.advance(t0 + 90)
+    w.advance(t0 + 60)
     assert trace(w)["inputs"][0]["detail"] == "night, 5 lx"
+
+
+def jitter(w, t0, readings, every=35):
+    """The lux readings one after another, `every` s apart from t0 (the first at t0)."""
+    for k, v in enumerate(readings):
+        w.advance(t0 + k * every)
+        w.set("sensor.lux", v)
+
+
+def test_twilight_night_jitter_from_day_is_accepted_after_the_debounce():
+    """Review fix E2: lux hovering around nightBelow (twilight, night, twilight ... every 35 s) is away from day for the
+    debounce: the raw state of that moment is accepted (it stayed day for 800 s before)."""
+    w = World(sensor__lux=lux(80))
+    w.engine.load_plans([plan([sensor()], [rule("r", [day_in("ls", "dark")])])])
+    t0 = w.t
+    jitter(w, t0, ["11", "9"])  # twilight at t0 (left day), night at t0 + 35
+    assert trace(w)["inputs"][0]["detail"] == "day, 9 lx (night in 0:25)" and len(w.pending()) == 1
+    w.advance(t0 + 59)
+    assert trace(w)["verdict"] is False
+    w.advance(t0 + 60)
+    assert trace(w)["verdict"] is True and trace(w)["inputs"][0]["detail"] == "night, 9 lx"
+    jitter(w, t0 + 70, ["11", "9"] * 11)  # on to t0 + 805: night <-> twilight, both dark
+    w.advance(t0 + 800)
+    assert trace(w)["verdict"] is True
+
+
+def test_twilight_day_jitter_from_night_is_accepted_after_the_debounce():
+    """The mirror at dawn: lux hovering around dayAbove leaves night after the debounce."""
+    w = World(sensor__lux=lux(5))
+    w.engine.load_plans([plan([sensor()], [rule("r", [day_in("ls", "night")])])])
+    t0 = w.t
+    jitter(w, t0, ["49", "51"])  # twilight at t0 (left night), day at t0 + 35
+    w.advance(t0 + 59)
+    assert trace(w)["verdict"] is True
+    w.advance(t0 + 60)
+    assert trace(w)["verdict"] is False and trace(w)["inputs"][0]["detail"] == "day, 51 lx"
+
+
+def test_a_dip_back_to_the_current_state_within_the_debounce_changes_nothing():
+    w = World(sensor__lux=lux(80))
+    w.engine.load_plans([plan([sensor()], [rule("r", [day_in("ls", "dark")])])])
+    t0 = w.t
+    jitter(w, t0, ["11", "9", "80"], every=20)  # twilight, night, back to day at t0 + 40: cancelled
+    assert trace(w)["inputs"][0] == {"label": "Light", "value": False, "detail": "day, 80 lx"}
+    assert w.pending() == []
+    w.advance(t0 + 50)
+    w.set("sensor.lux", "9")  # away again: the debounce counts from now
+    w.advance(t0 + 109)
+    assert trace(w)["verdict"] is False
+    w.advance(t0 + 110)
+    assert trace(w)["verdict"] is True
+
+
+def test_a_steady_change_takes_exactly_the_debounce():
+    w = World(sensor__lux=lux(80))
+    w.engine.load_plans([plan([sensor()], [rule("r", [day_in("ls", "night")])])])
+    t0 = w.t
+    w.set("sensor.lux", "5")
+    w.advance(t0 + 30)
+    w.set("sensor.lux", "4")  # the same raw state again
+    w.advance(t0 + 59.9)
+    assert trace(w)["verdict"] is False
+    w.advance(t0 + 60)
+    assert trace(w)["verdict"] is True and len(w.pending()) == 0
+
+
+def test_no_data_during_a_jitter_is_accepted_at_once():
+    w = World(sensor__lux=lux(80))
+    w.engine.load_plans([plan([sensor()], [rule("r", [day_in("ls", "dark")])])])
+    t0 = w.t
+    jitter(w, t0, ["11", "9", "unavailable"])
+    assert trace(w)["inputs"][0] == {"label": "Light", "value": None, "detail": "no data"} and w.pending() == []
+    w.advance(t0 + 80)
+    w.set("sensor.lux", "11")  # after no data: at once
+    assert trace(w)["inputs"][0] == {"label": "Light", "value": True, "detail": "twilight, 11 lx"}
+    assert w.pending() == []
 
 
 def test_no_data_is_accepted_at_once_and_cancels_a_pending_change():
