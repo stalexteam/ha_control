@@ -513,8 +513,19 @@ class PlanRepo:
         self._plans: dict[str, dict] = {}
         # Ids of the plans that migrate_plan converted: the store writes them back once, at load.
         self.migrated: list[str] = []
+        # Stored plans this version cannot read (not an object, a newer schemaVersion, a migration error): kept aside
+        # as stored and written back unchanged with every write; never listed, returned, saved over or deleted.
+        self._aside: dict[str, object] = {}
+        self.unreadable: dict[str, str] = {}  # key -> error, for the store's one warning at load
         for pid, plan in ((data or {}).get("plans") or {}).items():
-            converted = migrate_plan(plan)
+            try:
+                if not isinstance(plan, dict):
+                    raise TypeError(f"stored plan is a {type(plan).__name__}, not an object")
+                converted = migrate_plan(plan)
+            except Exception as err:  # noqa: BLE001 - one unreadable plan must not stop the others
+                self._aside[pid] = plan
+                self.unreadable[pid] = f"{type(err).__name__}: {err}"
+                continue
             self._plans[pid] = converted
             if converted is not plan:
                 self.migrated.append(pid)
@@ -536,6 +547,8 @@ class PlanRepo:
         validate_plan(plan)
         validate_revision(expected_revision)
         pid = plan["id"]
+        if pid in self._aside:
+            raise vol.Invalid(f"stored plan {pid} cannot be read by this version and is kept unchanged")
         current = self._plans.get(pid)
         if current is None:
             if expected_revision is not None:
@@ -564,4 +577,4 @@ class PlanRepo:
         self._plans = copy.deepcopy(snapshot)
 
     def to_dict(self) -> dict:
-        return {"plans": copy.deepcopy(self._plans)}
+        return {"plans": copy.deepcopy({**self._aside, **self._plans})}

@@ -7,6 +7,7 @@ import types
 from pathlib import Path
 
 import pytest
+import voluptuous as vol
 
 PKG = Path(__file__).resolve().parents[2] / "custom_components" / "plan_studio"
 
@@ -109,3 +110,88 @@ def test_load_keeps_migrated_plans_when_the_write_fails(store_module, caplog):
     asyncio.run(store.async_load())
     assert store.get("p1")["schemaVersion"] == 2
     assert "could not save" in caplog.text
+
+
+class SlowStore(FailingStore):
+    """Each write yields to the loop a few times (an overlapping save or delete runs meanwhile); the listed calls fail."""
+
+    def __init__(self, failing: set[int]) -> None:
+        super().__init__(None, None, None)
+        self.failing = failing
+        self.calls = 0
+
+    async def async_save(self, data) -> None:
+        self.calls += 1
+        call = self.calls
+        for _ in range(5):
+            await asyncio.sleep(0)
+        if call in self.failing:
+            raise OSError("disk full")
+        self.saved = data
+        self.saves += 1
+
+
+def _named(pid: str) -> dict:
+    return {**_plan(pid), "id": pid}
+
+
+def test_overlapping_saves_a_failed_write_does_not_undo_the_other_save(store_module):
+    store = store_module.PlanStore(None)
+    store._store = SlowStore({1})
+
+    async def run() -> None:
+        await store.async_load()
+        a = asyncio.create_task(store.async_save(_named("pA"), None))
+        b = asyncio.create_task(store.async_save(_named("pB"), None))
+        ra, rb = await asyncio.gather(a, b, return_exceptions=True)
+        assert isinstance(ra, OSError) and rb == 1
+        assert store.get("pA") is None and store.get("pB")["revision"] == 1
+        assert store._store.saved == {"plans": {"pB": store.get("pB")}}  # memory matches the disk
+        assert await store.async_save(_named("pB"), 1) == 2  # no revision conflict on the next save
+
+    asyncio.run(run())
+
+
+def test_overlapping_delete_and_save_a_failed_delete_does_not_undo_the_save(store_module):
+    store = store_module.PlanStore(None)
+    store._store = SlowStore({2})
+
+    async def run() -> None:
+        await store.async_load()
+        await store.async_save(_named("pA"), None)
+        d = asyncio.create_task(store.async_delete("pA"))
+        s = asyncio.create_task(store.async_save(_named("pB"), None))
+        rd, rs = await asyncio.gather(d, s, return_exceptions=True)
+        assert isinstance(rd, OSError) and rs == 1
+        assert store.get("pA")["revision"] == 1 and store.get("pB")["revision"] == 1
+        assert store._store.saved == {"plans": {"pA": store.get("pA"), "pB": store.get("pB")}}
+
+    asyncio.run(run())
+
+
+def test_unreadable_plan_is_kept_aside_and_written_back_unchanged(store_module, caplog):
+    newer = {"id": "bad", "name": "Future", "schemaVersion": 99, "revision": 4, "levels": [{"id": "l1", "x": [1]}]}
+    store = store_module.PlanStore(None)
+    store._store.loaded = {"plans": {"bad": newer, "junk": ["not", "a", "plan"], "p1": _v1("p1")}}
+
+    async def run() -> None:
+        await store.async_load()  # p1 migrated: written back at once, with the unreadable plans unchanged
+        assert store._store.saves == 1
+        assert store._store.saved["plans"]["bad"] == newer and store._store.saved["plans"]["junk"] == ["not", "a", "plan"]
+        assert [p["id"] for p in store.list()] == ["p1"] and [p["id"] for p in store.plans()] == ["p1"]
+        assert store.get("bad") is None and store.get("junk") is None
+
+        rev = await store.async_save({**_plan("B"), "revision": 5}, 5)
+        assert rev == 6
+        assert store._store.saved["plans"]["bad"] == newer and store._store.saved["plans"]["junk"] == ["not", "a", "plan"]
+
+        with pytest.raises(vol.Invalid, match="cannot be read"):
+            await store.async_save({**_plan("X"), "id": "bad"}, None, force=True)
+        assert await store.async_delete("bad") is False
+        assert await store.async_delete("p1") is True
+        assert store._store.saved == {"plans": {"bad": newer, "junk": ["not", "a", "plan"]}}
+
+    asyncio.run(run())
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "kept aside" in r.getMessage()]
+    assert sorted(w.args[0] for w in warnings) == ["bad", "junk"]  # once per plan, at load
+    assert "Future" not in caplog.text  # no plan contents in the log

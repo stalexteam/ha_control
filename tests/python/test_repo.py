@@ -58,6 +58,23 @@ def test_snapshot_restore_undoes_a_save():
 def test_repo_plans_returns_stored_plans():
     r = PlanRepo(None); r.save(plan("p1"), None); r.save(plan("p2"), None)
     assert {p["id"] for p in r.plans()} == {"p1", "p2"}
+def test_unreadable_stored_plans_are_kept_aside():
+    newer = {**plan("bad"), "schemaVersion": 99, "revision": 3}
+    junk_device = {**plan("dev"), "revision": 2, "rules": [{"id": "r1", "control": {"sources": ["x"], "loads": []}}]}
+    junk_device["levels"] = [{**LEVEL, "devices": [{"id": ["junk"], "props": {"kind": "socket"}}]}]
+    data = {"plans": {"bad": newer, "list": [1, 2], "none": None, "good": {**plan("good"), "revision": 4}}}
+    r = PlanRepo(data)
+    assert r.list() == [{"id": "good", "name": "P", "revision": 4}]
+    assert [p["id"] for p in r.plans()] == ["good"] and r.get("bad") is None and r.get("list") is None
+    assert sorted(r.unreadable) == ["bad", "list", "none"] and r.migrated == []
+    assert r.save(plan("good"), 4) == 5
+    out = r.to_dict()["plans"]
+    assert out["bad"] == newer and out["list"] == [1, 2] and out["none"] is None and out["good"]["revision"] == 5
+    with pytest.raises(vol.Invalid, match="cannot be read"):
+        r.save(plan("bad"), None, force=True)
+    assert r.delete("bad") is False and r.to_dict()["plans"]["bad"] == newer
+    # a junk device id no longer stops the 0.20.0 control conversion (migrate.py skips it)
+    assert PlanRepo({"plans": {"dev": junk_device}}).migrated == ["dev"]
 def test_validate_plan_power():
     validate_plan(plan("p"))  # no power
     validate_plan({**plan("p"), "power": {"blocks": [], "wires": []}})

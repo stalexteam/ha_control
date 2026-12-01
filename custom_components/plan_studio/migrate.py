@@ -22,11 +22,14 @@ def _control_v20(plan: dict) -> dict:
     rules = plan.get("rules")
     if not isinstance(rules, list) or not any(_is_control_v20(r) for r in rules):
         return plan
-    kinds: dict[object, object] = {}
+    kinds: dict[str, object] = {}
     for level in _dicts(plan.get("levels")):
         for device in _dicts(level.get("devices")):
+            did = _rid(device)
+            if did is None:
+                continue  # a junk id links nothing
             props = device.get("props")
-            kinds[device.get("id")] = props.get("kind") if isinstance(props, dict) else None
+            kinds[did] = props.get("kind") if isinstance(props, dict) else None
     converted = [_control_v20_rule(r, kinds) if _is_control_v20(r) else r for r in rules]
     return {**plan, "rules": converted}
 

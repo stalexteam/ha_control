@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from homeassistant.core import HomeAssistant
@@ -17,9 +18,14 @@ class PlanStore:
     def __init__(self, hass: HomeAssistant) -> None:
         self._store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._repo = PlanRepo(None)
+        # One save or delete at a time, from the change to the end of its write: a failed write then rolls back only its
+        # own change (an overlapping save would be undone in memory while its write reached the disk).
+        self._lock = asyncio.Lock()
 
     async def async_load(self) -> None:
         self._repo = PlanRepo(await self._store.async_load())
+        for key, error in self._repo.unreadable.items():
+            _LOGGER.warning("stored plan %s cannot be read and is kept aside unchanged: %s", key, error)
         if self._repo.migrated:
             # Converted plans are written back at once (revisions unchanged). A failed write keeps them in memory:
             # the panel works, and the next load converts the old data again.
@@ -38,17 +44,19 @@ class PlanStore:
         return self._repo.get(plan_id)
 
     async def async_save(self, plan: dict, expected_revision: int | None, force: bool = False) -> int:
-        snapshot = self._repo.snapshot()
-        revision = self._repo.save(plan, expected_revision, force)
-        await self._persist(snapshot)
-        return revision
+        async with self._lock:
+            snapshot = self._repo.snapshot()
+            revision = self._repo.save(plan, expected_revision, force)
+            await self._persist(snapshot)
+            return revision
 
     async def async_delete(self, plan_id: str) -> bool:
-        snapshot = self._repo.snapshot()
-        deleted = self._repo.delete(plan_id)
-        if deleted:
-            await self._persist(snapshot)
-        return deleted
+        async with self._lock:
+            snapshot = self._repo.snapshot()
+            deleted = self._repo.delete(plan_id)
+            if deleted:
+                await self._persist(snapshot)
+            return deleted
 
     async def _persist(self, snapshot: dict) -> None:
         """Write the repo; if writing fails, roll the in-memory state back so it matches the disk."""

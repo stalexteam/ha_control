@@ -207,6 +207,16 @@ def test_control_v20_leaves_other_rules_and_junk_alone():
     assert migrate_plan({"schemaVersion": 2, "rules": "x", "levels": "y"}) == {"schemaVersion": 2, "rules": "x", "levels": "y"}
 
 
+def test_control_v20_skips_junk_device_ids():
+    p = control_plan(old_control())
+    p["levels"][0]["devices"] += [{"id": ["junk"], "props": {"kind": "smart_button"}}, {"id": {"x": 1}}, {"props": {}}]
+    before = copy.deepcopy(p)
+    out = migrate_plan(p)
+    assert p == before
+    assert out["rules"][0]["control"]["sources"] == [{"button": "btn"}, {"source": {"device": "ws"}}]
+    assert out["levels"] == before["levels"]
+
+
 def test_control_v20_validate_rejects_the_old_shape():
     with pytest.raises(vol.Invalid, match="rule control"):
         validate_plan(control_plan(old_control()))
