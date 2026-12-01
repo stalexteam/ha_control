@@ -269,7 +269,10 @@ class MotionLight:
         the first time (`next_to` empty: after a reset or a neighbours-only Save) gives no transition. The hold lasts
         while no departure comes and HOLD_MAX has not passed. A light taken as found on without a motion end is not
         held. Motion in the zone or the rule no longer holding the light ends the hold and a departure. Never without
-        neighbour sensors (also when a Save removed them all)."""
+        neighbour sensors (also when a Save removed them all). A stuck sensor is a failure, not presence (owner
+        decisions §5): a motion end where an own sensor that read motion is now counted stuck (`stuck`, set by
+        find_stuck at this evaluation) starts no hold and tells no departure (the off delay as without presence); a
+        hold starts only at a real end, every such sensor reading a known off (one stuck before stays counted clear)."""
         n, k = len(self.sensors), self.neighbour_at
         own = [values[i] if len(values) > i else None for i in range(n)]
         seen = [values[k + j] if len(values) > k + j else None for j in range(len(self.neighbours))]
@@ -279,6 +282,8 @@ class MotionLight:
             self.hold_from = self.left = None
             return False
         if True in was and all(s is False for p, s in zip(was, own) if p is True):  # the zone's motion ended
+            if any(i in self.stuck for i, p in enumerate(was) if p is True):
+                return False  # ended by a stuck sensor: no hold (the hold and a departure were reset with the motion)
             j = next((j for j, s in enumerate(seen) if s is True), None)  # STILL active
             if j is not None:
                 self.left = self.neighbour_names[j]

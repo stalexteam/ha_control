@@ -2931,25 +2931,66 @@ def test_a_save_does_not_reset_the_on_since():
         assert w.calls == [OFF], changed
 
 
-def test_stuck_ends_the_zone_motion_as_a_clear_does_for_the_presence_hold():
+def test_a_stuck_sensor_starts_no_presence_hold():
+    """Final review (Main: the person leaves through Transit at ~10 min, the PIR is stuck): a stuck sensor is a
+    failure, not presence. The zone's motion ended by a stuck own sensor starts no hold: the off delay at once, as
+    without presence (the light went off 53 min after the motion started); a real motion end still starts the hold."""
     w = lit([ml_rule(**PRESENT)])
     w.advance(T0 + STUCK)
     t = w.tr()
-    assert t["motionLight"]["present"] is True and t["motionLight"]["holdUntil"] == (T0 + STUCK + HOLD) * 1000
-    assert "pending" not in t and w.calls == []
-    w.advance(T0 + 1300)
-    w.pir("on", 3)  # the neighbour's motion: the person left
-    t = w.tr()
-    assert t["motionLight"]["left"] == "Motion Entrance" and t["pending"]["at"] == (T0 + 1480) * 1000
-    w.advance(T0 + 1480)
-    assert w.calls == [OFF]
-    w = lit([ml_rule(**PRESENT)])  # a neighbour still reading motion when the zone's sensor gets stuck: left
+    assert "present" not in t["motionLight"] and "holdUntil" not in t["motionLight"] and "left" not in t["motionLight"]
+    assert t["pending"] == {"to": False, "at": (T0 + STUCK + 180) * 1000} and w.calls == []
+    w.advance(T0 + STUCK + 179)
+    assert w.calls == []
+    w.advance(T0 + STUCK + 180)
+    assert w.calls == [OFF] and w.tr()["verdict"] is False
+    w = lit([ml_rule(**PRESENT)])  # a neighbour still reading motion at the stuck moment: the same off delay
     w.advance(T0 + 1100)
     w.pir("on", 3)
     w.advance(T0 + STUCK)
     t = w.tr()
-    assert t["motionLight"]["left"] == "Motion Entrance" and t["pending"]["at"] == (T0 + STUCK + 180) * 1000
-    assert "present" not in t["motionLight"]
+    assert "present" not in t["motionLight"] and t["pending"]["at"] == (T0 + STUCK + 180) * 1000
+    w = lit([ml_rule(**PRESENT)])  # a real motion end (on -> off) before the stuck moment: held
+    w.advance(T0 + 600)
+    w.pir("off")
+    t = w.tr()
+    assert t["motionLight"]["present"] is True and t["motionLight"]["holdUntil"] == (T0 + 600 + HOLD) * 1000
+    assert "pending" not in t
+
+
+def test_a_hold_starts_only_at_a_real_motion_end_with_two_own_sensors():
+    """Mixed case: the hold may start only when every own sensor that ended the zone's motion really reads off; one
+    that got stuck earlier (counted clear since) does not stop a later real end of the other from holding."""
+    two = dict(sensors=("pir1", "pir2"), presence=True, neighbours=("pir3",))
+    w = lit([ml_rule(**two)])  # pir1 on since T0
+    w.advance(T0 + 100)
+    w.pir("on", 2)
+    w.advance(T0 + 200)
+    w.pir("off", 2)  # really off while pir1 still reads motion: no motion end
+    w.advance(T0 + STUCK)  # pir1 stuck: the zone's motion ends by a stuck sensor
+    t = w.tr()
+    assert "present" not in t["motionLight"] and t["pending"]["at"] == (T0 + STUCK + 180) * 1000
+    w = lit([ml_rule(**two)])
+    w.advance(T0 + 1100)
+    w.pir("on", 2)
+    w.advance(T0 + STUCK)  # pir1 stuck while pir2 really reads motion: still motion
+    assert "present" not in w.ml() and "pending" not in w.tr() and w.ml()["motion"] is True
+    w.advance(T0 + 1300)
+    w.pir("off", 2)  # a real motion end (pir1 counted clear since its stuck moment): held
+    t = w.tr()
+    assert t["motionLight"]["present"] is True and t["motionLight"]["holdUntil"] == (T0 + 1300 + HOLD) * 1000
+    assert "pending" not in t
+
+
+def test_hold_table_a_stuck_end():
+    """Pure: the zone's motion ended by an own sensor counted stuck at this evaluation starts no hold."""
+    m = make(sensors=["pir1"], presence=True, neighbours=["pir3"])
+    assert m.hold([True, False], 0, True) is False
+    m.stuck = {0}
+    assert m.hold([False, False], STUCK, True) is False and m.hold_from is None and m.left is None
+    m = make(sensors=["pir1"], presence=True, neighbours=["pir3"])
+    m.hold([True, False], 0, True)
+    assert m.hold([False, False], 10, True) is True and m.hold_from == 10  # a real end
 
 
 def test_a_stuck_neighbour_tells_nothing():
