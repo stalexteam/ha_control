@@ -8,6 +8,8 @@ its own, so the rules use it as any on / off device. State per plan {plan id: {d
 from __future__ import annotations
 
 import logging
+import math
+import time
 from typing import Callable
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,8 +79,11 @@ class Breaker:
 
 
 class Virtual:
-    def __init__(self) -> None:
+    def __init__(self, now: Callable[[], float] = time.time) -> None:
+        self._now = now  # epoch seconds, the clock of Home Assistant's last_changed
         self._states: dict[str, dict[str, str]] = {}  # plan id -> device id -> state
+        # device id -> when its state last really changed (memory only); none: unchanged since the load or its creation
+        self._changed: dict[str, float] = {}
         self._subs: dict[str, list[Callback]] = {}
 
     def state(self, entity_id: str) -> str | None:
@@ -87,6 +92,14 @@ class Virtual:
         if did is None:
             return None
         return next((states[did] for states in self._states.values() if did in states), None)
+
+    def changed_at(self, entity_id: str) -> float | None:
+        """When the state last changed (epoch s), for a Held input as Home Assistant's last_changed: -inf (long ago)
+        while unchanged since the load or since the switch was created, as an entity back from no data; None for a
+        device no plan has."""
+        if self.state(entity_id) is None:
+            return None
+        return self._changed.get(device_id(entity_id) or "", -math.inf)
 
     def set(self, entity_id: str, state: str) -> bool:
         """Set the state; True when it changed (the plan's subscribers get a frame). A device no plan has or a state
@@ -97,6 +110,8 @@ class Virtual:
         changed = [pid for pid, states in self._states.items() if did in states and states[did] != state]
         for pid in changed:
             self._states[pid][did] = state
+        if changed:
+            self._changed[did] = self._now()
         for pid in changed:
             self._notify(pid)
         return bool(changed)
@@ -107,7 +122,7 @@ class Virtual:
 
     def load(self, data: object) -> None:
         """The stored states {plan id: {device id: state}}; anything malformed is ignored."""
-        self._states = {}
+        self._states, self._changed = {}, {}
         for pid, states in (data.items() if isinstance(data, dict) else ()):
             if not isinstance(pid, str) or not isinstance(states, dict):
                 continue
@@ -128,6 +143,8 @@ class Virtual:
             self._states[plan_id] = new
         else:
             self._states.pop(plan_id, None)
+        for did in [d for d in self._changed if self.state(entity_id(d)) is None]:
+            del self._changed[did]  # removed: added back later, it is a new switch
         if new != old:
             self._notify(plan_id)
 

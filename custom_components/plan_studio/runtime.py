@@ -58,6 +58,7 @@ class Runtime:
                     status[key] = c.status()
                     prev = old.get(key)
                     if prev is not None and prev.kind == c.kind:
+                        c.adopt(prev)
                         if key in self._last:
                             last[key] = self._last[key]
                         if status[key] == self._status.get(key):

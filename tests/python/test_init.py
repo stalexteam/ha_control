@@ -47,11 +47,19 @@ def setup_module(monkeypatch):
             pass
 
     class LiveRuntime:
+        stops: list = []  # the save flag of every async_stop
+        stop_error: "Exception | None" = None
+
         def __init__(self, hass, store) -> None:
             pass
 
         async def async_start(self) -> None:
             raise RuntimeError("runtime start failed")
+
+        async def async_stop(self, save: bool = True) -> None:
+            LiveRuntime.stops.append(save)
+            if LiveRuntime.stop_error is not None:
+                raise LiveRuntime.stop_error
 
     frontend = _module("homeassistant.components.frontend", async_remove_panel=lambda hass, path: None)
     panel_custom = _module("homeassistant.components.panel_custom", async_register_panel=register_panel)
@@ -93,3 +101,21 @@ def test_runtime_failure_still_registers_the_panel(setup_module, caplog):
     assert any(r.exc_info and "runtime start failed" in str(r.exc_info[1]) for r in caplog.records)
     # Unloading without a runtime is fine too.
     assert asyncio.run(module.async_unload_entry(hass, None)) is True
+
+
+@pytest.mark.parametrize("stop_error", [None, RuntimeError("stop failed too")])
+def test_a_runtime_that_failed_to_start_is_stopped_without_saving(setup_module, caplog, stop_error):
+    """review-fixes-d S6: what the half-started runtime armed (rule timers, tracking, the start wait) must not run on
+    next to the runtime of a later entry reload: it is stopped, without writing its stores (it may hold none of the
+    stored states). The start error stays in the log, and a failing stop does not fail the setup."""
+    module, panels = setup_module
+    runtime = sys.modules[f"{NAME}.live"].LiveRuntime
+    runtime.stops, runtime.stop_error = [], stop_error
+    hass = FakeHass()
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(module.async_setup_entry(hass, None)) is True
+    assert runtime.stops == [False]
+    assert "live" not in hass.data["plan_studio"] and [p["frontend_url_path"] for p in panels] == ["plan-studio"]
+    assert any(r.exc_info and "runtime start failed" in str(r.exc_info[1]) for r in caplog.records)
+    if stop_error is not None:
+        assert any(r.exc_info and "stop failed too" in str(r.exc_info[1]) for r in caplog.records)

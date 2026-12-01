@@ -286,7 +286,10 @@ class LiveRuntime:
     def _on_report(self, event: Event) -> None:
         self._report(event.data["entity_id"], event.data["new_state"])
 
-    async def async_stop(self) -> None:
+    async def async_stop(self, save: bool = True) -> None:
+        """Stop what the runtime armed and write its stores. save=False is for a start that failed (__init__.py): it
+        writes no store (a runtime that failed before it read the stored states would wipe them) and may find no
+        engine yet."""
         # A power subscription that ends later (its connection closes) retracks; it must not track again.
         self._stopped = True
         self._untrack_all()
@@ -312,13 +315,14 @@ class LiveRuntime:
             (self._outside_store, self.engine.pauses, "the outside light pauses"),
             (self._motion_store, self.engine.motion_modes, "the light motion control modes"),
             (self._virtual_store, self.virtual.dump, "the virtual switch states"),
-        ):
+        ) if save else ():
             try:
                 saves.append((store, snapshot(), what))
             except Exception:  # noqa: BLE001 - stopping must go on
                 _LOGGER.warning("could not save %s", what, exc_info=True)
         try:
-            self.engine.load_plans([], unload=True)  # cancels every rule timer; switches no boiler relay or timed device
+            if hasattr(self, "engine"):  # a start that failed may not have made it
+                self.engine.load_plans([], unload=True)  # cancels every rule timer; switches no boiler relay or timed device
         except Exception:  # noqa: BLE001 - stopping must go on: the states are written
             _LOGGER.exception("unloading the rules failed")
         for store, data, what in saves:
@@ -340,6 +344,8 @@ class LiveRuntime:
             self._untrack_reports = None
 
     def _changed_at(self, entity_id: str) -> float | None:
+        if virtual_device(entity_id) is not None:  # never a Home Assistant state: its own change time
+            return self.virtual.changed_at(entity_id)
         st = self._hass.states.get(entity_id)
         if st is None:
             return None

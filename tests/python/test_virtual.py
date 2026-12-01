@@ -1,5 +1,7 @@
 """Virtual switches kept by the integration: the synthetic entity ids and the state map (pure)."""
 
+import math
+
 from virtual import KIND, LOOP_CHANGES, LOOP_REFUSE, LOOP_WINDOW, PREFIX, Breaker, Virtual, device_id, devices, entity_id
 
 
@@ -55,6 +57,27 @@ def test_keep_drops_removed_devices_and_keeps_the_others():
     v.keep("deleted", [])
     assert v.dump() == {"p": {"s": "on", "new": "off"}}
     assert v.state("virtual.gone") is None and v.state("virtual.z") is None
+
+
+def test_changed_at_is_long_ago_until_a_real_change_and_none_for_unknown_devices():
+    """review-fixes-d S3: the change time a Held input reads (as HA's last_changed): a restored or new switch counts as
+    changed long ago (as an HA entity back from no data); a real change records the clock; no plan has it: None."""
+    t = [100.0]
+    v = Virtual(now=lambda: t[0])
+    v.load({"p": {"s": "on"}})
+    v.keep("p", ["s", "new"])
+    assert v.changed_at("virtual.s") == -math.inf and v.changed_at("virtual.new") == -math.inf
+    assert v.changed_at("virtual.nope") is None and v.changed_at("switch.s") is None
+    t[0] = 200.0
+    v.set("virtual.s", "off")
+    v.set("virtual.new", "off")  # no change
+    assert v.changed_at("virtual.s") == 200.0 and v.changed_at("virtual.new") == -math.inf
+    v.keep("p", ["new"])
+    v.keep("p", ["s", "new"])  # removed and added back: a new switch
+    assert v.changed_at("virtual.s") == -math.inf
+    v.set("virtual.s", "on")
+    v.load({"p": {"s": "on", "new": "off"}})  # a load starts every switch anew
+    assert v.changed_at("virtual.s") == -math.inf
 
 
 def test_subscribers_get_the_full_map_on_every_change():

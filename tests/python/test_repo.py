@@ -75,6 +75,19 @@ def test_unreadable_stored_plans_are_kept_aside():
     assert r.delete("bad") is False and r.to_dict()["plans"]["bad"] == newer
     # a junk device id no longer stops the 0.20.0 control conversion (migrate.py skips it)
     assert PlanRepo({"plans": {"dev": junk_device}}).migrated == ["dev"]
+def test_a_stored_plan_without_a_string_id_is_kept_aside():
+    """review-fixes-d S7: plans/list reads every listed plan's id; a stored plan without a string id is unreadable at
+    load (kept aside, written back unchanged), so the good plans still list and load."""
+    no_id = {k: v for k, v in plan("x").items() if k != "id"}
+    number_id = {**plan("y"), "id": 5}
+    r = PlanRepo({"plans": {"noid": no_id, "num": number_id, "good": {**plan("good"), "revision": 2}}})
+    assert r.list() == [{"id": "good", "name": "P", "revision": 2}]
+    assert r.get("good")["revision"] == 2 and r.get("noid") is None and r.get("num") is None
+    assert sorted(r.unreadable) == ["noid", "num"]
+    out = r.to_dict()["plans"]
+    assert out["noid"] == no_id and out["num"] == number_id
+
+
 def test_validate_plan_power():
     validate_plan(plan("p"))  # no power
     validate_plan({**plan("p"), "power": {"blocks": [], "wires": []}})
@@ -194,6 +207,23 @@ def test_validate_plan_rule_cycle_through_gate_and_held():
         validate_plan({**plan("p"), "rules": [rule("a", inputs=[held(sources=[{"rule": "b"}])]), rule("b", inputs=ref("a"))]})
     with pytest.raises(vol.Invalid, match="cycle"):
         validate_plan({**plan("p"), "rules": [rule("a", gate=held(sources=[{"rule": "a"}]))]})
+
+
+def test_validate_plan_a_very_long_rule_chain_is_walked_without_recursion():
+    """review-fixes-d S5: a chain longer than Python's recursion limit validates (or fails as a cycle), never with a
+    RecursionError."""
+    n = 1500
+    chain = [rule(f"r{i}", inputs=ref(f"r{i + 1}")) for i in range(n)] + [rule(f"r{n}")]
+    validate_plan({**plan("p"), "rules": chain})
+    closed = chain[:-1] + [rule(f"r{n}", inputs=ref("r0"))]
+    with pytest.raises(vol.Invalid, match="cycle"):
+        validate_plan({**plan("p"), "rules": closed})
+    # the walk still finds a cycle reached from a rule that is not part of it, and a diamond is no cycle
+    validate_plan({**plan("p"), "rules": [rule("a", inputs=ref("b") + ref("c")), rule("b", inputs=ref("d")),
+                                          rule("c", inputs=ref("d")), rule("d")]})
+    with pytest.raises(vol.Invalid, match="cycle"):
+        validate_plan({**plan("p"), "rules": [rule("a", inputs=ref("b")), rule("b", inputs=ref("c")),
+                                              rule("c", inputs=ref("b"))]})
 
 
 def vent_rule(rid="v1", vent=None, **kw):

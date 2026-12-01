@@ -336,6 +336,33 @@ def test_stop_cancels_pending_rule_timer(env):
     asyncio.run(go())
 
 
+def test_a_failed_start_stopped_without_saving_leaves_nothing_running_and_writes_no_store(env):
+    """review-fixes-d S6: a start that failed after the rules were loaded (here: tracking) is stopped by the entry
+    setup with save=False: the start waits are cancelled and the rules unloaded, and no store is written (a runtime
+    that failed earlier may hold none of the stored states: an empty map would wipe them)."""
+    async def go():
+        hass = FakeHass()
+        hass.state = CoreState.not_running
+        hass.states.d.update({"binary_sensor.leak": "on", "switch.sock": "on"})  # wet: a call waits for the start
+        live = env.live.LiveRuntime(hass, FakePlans([_plan()]))
+
+        def broken():
+            raise RuntimeError("tracking failed")
+
+        live.retrack = broken
+        with pytest.raises(RuntimeError, match="tracking failed"):
+            await live.async_start()
+        assert [e for e in env.started if e["on"]] and live.engine.snapshot("p1")
+        await live.async_stop(save=False)
+        assert not [e for e in env.started if e["on"]] and live.engine.snapshot("p1") == {}
+        assert FakeStore.flushed == []
+        bare = env.live.LiveRuntime(hass, FakePlans([_plan()]))
+        await bare.async_stop(save=False)  # a runtime that failed before it had an engine stops too
+        assert FakeStore.flushed == []
+
+    asyncio.run(go())
+
+
 def test_rules_subscribe_sends_result_then_full_then_changes(env):
     async def go():
         hass = FakeHass()
@@ -1408,6 +1435,7 @@ def test_reading_plans_and_readings_needs_an_administrator_info_does_not(env):
                                      send_error=lambda *a: sent.append(a))
         for t, msg in reads:
             env.cmds[t](hass, conn, msg)
+        assert isinstance(sent[2][1].pop("now"), int)  # the server time (test_readings_get_command)
         assert sent == [(1, {"plans": [{"id": "p1", "name": "P", "revision": 1}]}), (2, {"plan": {"id": "p1"}}),
                         (3, {"readings": {"sensor.a": {"last": None, "period": None, "count": 0}}})]
 
@@ -1535,7 +1563,11 @@ def test_readings_get_command(env):
         sent = []
         conn = types.SimpleNamespace(user=ADMIN, send_result=lambda i, r=None: sent.append((i, r)),
                                      send_error=lambda *a: sent.append(a))
+        before = time.time() * 1000
         env.cmds["plan_studio/readings/get"](hass, conn, {"id": 7, "entity_ids": ["sensor.a", "sensor.b"]})
+        after = time.time() * 1000
+        now = sent[0][1].pop("now")  # review-fixes-d S8: the server time (epoch ms) the panel takes the ages from
+        assert isinstance(now, int) and before - 1 <= now <= after + 1
         assert sent == [(7, {"readings": {
             "sensor.a": {"last": 10000, "period": None, "count": 1},
             "sensor.b": {"last": None, "period": None, "count": 0},
@@ -3027,6 +3059,44 @@ def test_a_virtual_switch_removed_from_the_saved_plan_drops_its_state_at_reload(
         n = len(_vsaves())
         live.reload()  # nothing changed: nothing saved
         assert len(_vsaves()) == n
+
+    asyncio.run(go())
+
+
+def _held_vplan():
+    """A Held input over the virtual switch Sleep (on for 30 min) switches the socket on."""
+    def dev(i, kind, bindings):
+        return {"id": i, "name": i, "props": {"kind": kind}, "bindings": bindings}
+
+    return {
+        "id": "p1",
+        "levels": [{"devices": [dev("sleep", "virtual_switch", {"control": "virtual.sleep"}),
+                                dev("sw", "socket", {"control": "switch.sock"})]}],
+        "rules": [{"id": "r1", "name": "R", "zoneId": None, "combine": "any", "onDelay": 0, "offDelay": 0,
+                   "inputs": [{"source": {"held": {"sources": [{"device": "sleep"}], "state": "on", "seconds": 1800}}}],
+                   "onTrue": [{"device": "sw", "do": "on"}], "onFalse": []}],
+    }
+
+
+def test_held_over_a_virtual_switch_counts_from_its_change_not_from_a_save(env):
+    """review-fixes-d S3: a changed Save reads the switch's own change time (Home Assistant has no state for it); a
+    state restored at the load and unchanged since counts as changed long ago (as an HA entity back from no data)."""
+    async def go():
+        hass = FakeHass()
+        live = await _vstart(env, hass, stored={"p1": {"sleep": "on"}}, plan=_held_vplan())  # running: not the start
+
+        def r1():
+            return live.engine.snapshot("p1")["r1"]
+
+        assert r1()["inputs"][0]["detail"] == "on 30 / 30 min" and r1()["verdict"] is True
+        live._call("virtual", "turn_off", "virtual.sleep", lambda *_: None)
+        await asyncio.gather(*hass.tasks)
+        live.virtual._now = lambda: time.time() - 7200  # switched on again 2 h ago
+        live._call("virtual", "turn_on", "virtual.sleep", lambda *_: None)
+        await asyncio.gather(*hass.tasks)
+        live.engine.load_plans([])
+        live.reload()  # the rule starts anew, as after a changed Save
+        assert r1()["inputs"][0]["detail"] == "on 30 / 30 min" and r1()["verdict"] is True
 
     asyncio.run(go())
 

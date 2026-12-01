@@ -1,5 +1,7 @@
 """Tests for the container runtime registry (no homeassistant needed)."""
 
+import pytest
+
 from runtime import Runtime
 
 
@@ -259,6 +261,26 @@ def test_the_double_toggle_window_uses_now():
     e.t = 110.0
     e.set("light.f", "off")
     assert e.rt.snapshot("p1")["w"]["last"] == {"action": "set", "value": "off", "at": at(3)}
+
+
+@pytest.mark.parametrize("change, entity, last", [
+    ({}, "light.f", {"action": "auto"}),  # unchanged (renamed only): the second toggle within 3 s is auto
+    ({"windowSec": 5}, "light.f", {"action": "set", "value": "on"}),  # its props changed: starts anew
+    ({"entity": "light.g"}, "light.g", {"action": "set", "value": "off"}),  # its binding changed: starts anew
+])
+def test_a_reload_keeps_the_pending_double_toggle_of_an_unchanged_wall_switch(change, entity, last):
+    """review-fixes-d S4: a Save of any plan rebuilds every container; an unchanged wall switch keeps its last toggle
+    (a double toggle across the Save is still auto), a changed one starts anew."""
+    e = Env(light__f="on", light__g="on")
+    e.rt.load_plans([plan(wall(autoByDoubleToggle=True, windowSec=3))])
+    e.t = 100.0
+    e.set("light.f", "off")
+    again = wall(change.get("entity", "light.f"), autoByDoubleToggle=True, windowSec=change.get("windowSec", 3))
+    again["name"] = "Renamed"
+    e.rt.load_plans([plan(again), plan(btn(), pid="p2")])
+    e.t = 102.0
+    e.set(entity, "on" if entity == "light.f" else "off")
+    assert e.rt.snapshot("p1")["w"]["last"] == {**last, "at": at(2)}
 
 
 def test_unsubscribe_stops_notifications():

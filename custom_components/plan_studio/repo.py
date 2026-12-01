@@ -406,20 +406,25 @@ def _validate_rules(rules: object, devices: dict) -> None:
         if "control" in r:
             refs.extend(_validate_control(r, r["control"], devices, by_id))
         graph[r["id"]] = refs
-    state: dict[str, int] = {}
-
-    def visit(node: str) -> None:
-        state[node] = 1
-        for nxt in graph.get(node, []):
-            if state.get(nxt) == 1:
-                raise vol.Invalid("rules reference each other in a cycle")
-            if nxt in graph and nxt not in state:
-                visit(nxt)
-        state[node] = 2
-
+    # depth-first without recursion: a chain of references may be longer than Python's recursion limit
+    state: dict[str, int] = {}  # 1: on the current path, 2: done
     for rid in graph:
-        if rid not in state:
-            visit(rid)
+        if rid in state:
+            continue
+        state[rid] = 1
+        stack = [(rid, iter(graph[rid]))]
+        while stack:
+            node, refs = stack[-1]
+            for nxt in refs:
+                if state.get(nxt) == 1:
+                    raise vol.Invalid("rules reference each other in a cycle")
+                if nxt in graph and nxt not in state:
+                    state[nxt] = 1
+                    stack.append((nxt, iter(graph[nxt])))
+                    break
+            else:
+                state[node] = 2
+                stack.pop()
 
 
 def _validate_devices(levels: list) -> tuple[set[str], dict[str, dict]]:
@@ -532,6 +537,8 @@ class PlanRepo:
             try:
                 if not isinstance(plan, dict):
                     raise TypeError(f"stored plan is a {type(plan).__name__}, not an object")
+                if not isinstance(plan.get("id"), str):  # list() reads every listed plan's id
+                    raise TypeError("stored plan has no string id")
                 converted = migrate_plan(plan)
             except Exception as err:  # noqa: BLE001 - one unreadable plan must not stop the others
                 self._aside[pid] = plan

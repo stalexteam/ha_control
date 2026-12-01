@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
@@ -55,12 +57,14 @@ def ws_info(hass, connection, msg):
 @websocket_api.require_admin
 @callback
 def ws_readings_get(hass, connection, msg):
-    """Report statistics (last, period in epoch / duration ms, count) of tracked entities; unknown ones have count 0."""
+    """Report statistics (last, period in epoch / duration ms, count) of tracked entities; unknown ones have count 0.
+    now: the server time (epoch ms, the clock of the report times), so the panel takes ages without the browser clock."""
     live = _live(hass)
     if live is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
-    connection.send_result(msg["id"], {"readings": {e: live.readings.stats(e) for e in msg["entity_ids"]}})
+    readings = {e: live.readings.stats(e) for e in msg["entity_ids"]}
+    connection.send_result(msg["id"], {"readings": readings, "now": round(time.time() * 1000)})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "plan_studio/plans/list"})

@@ -53,6 +53,9 @@ class Container:
         """Called by the subclass once its config is read: the status before the first change."""
         self._seen = self.status()
 
+    def adopt(self, prev: "Container") -> None:
+        """Rebuilt by a reload (a Save of any plan) over the same device id and kind: keep what must survive it."""
+
     # active roles: all of them are required and watched
     def _roles(self) -> list[str]:
         raise NotImplementedError
@@ -98,6 +101,11 @@ class WallSwitch(Container):
 
     def _roles(self):
         return ["state"]
+
+    def adopt(self, prev):
+        # an unchanged device keeps its last toggle: a double toggle across the Save is still auto
+        if isinstance(prev, WallSwitch) and prev._props == self._props and prev._bindings == self._bindings:
+            self._last_toggle = prev._last_toggle
 
     def _intents(self, entity_id, old, new, now, own):
         # Own commands and anything but a manual on<->off change are not presses (and do not touch the window).

@@ -526,6 +526,18 @@ def test_consumer_follows_a_reference_without_delay():
     assert w.calls[-1] == ("light", "turn_off", "light.l")
 
 
+def test_a_very_long_chain_of_rule_references_loads_and_propagates():
+    """review-fixes-d S5: the reference order is walked without recursion (a chain longer than Python's recursion
+    limit, which the plan validation now accepts, must not stop the engine)."""
+    w = World(binary_sensor__m="off")
+    n = 1500
+    rules = [rule(f"r{i}", [ref(f"r{i + 1}")]) for i in range(n)] + [rule(f"r{n}", ["m"])]
+    w.engine.load_plans([plan([dev("m", "motion_sensor", motion="binary_sensor.m")], rules)])
+    assert trace(w, "r0")["verdict"] is False
+    w.set("binary_sensor.m", "on")
+    assert trace(w, "r0")["verdict"] is True
+
+
 # --- target availability and call validity -----------------------------------
 
 @pytest.mark.parametrize("state", ["unavailable", "unknown", None])
@@ -638,6 +650,23 @@ def test_a_cleared_leak_drops_the_waiting_close(on_false):
     assert CLOSE_CALL not in w.calls[n:]
     if not on_false:
         assert trace(w)["last"]["error"] == "target unavailable"  # given up: no longer waiting
+
+
+@pytest.mark.parametrize("raising", [False, True])
+def test_a_new_verdict_without_actions_ends_the_failed_firing(raising):
+    """review-fixes-d S1: the failure belongs to the firing that failed; a new verdict with no actions (dry, onFalse
+    empty) starts a new firing, so the rule is no longer red (the given-up entry still says why)."""
+    w = leak_world(valve__v="unavailable")
+    if raising:
+        w.fail.add("valve.v")
+    w.engine.load_plans(CLOSE_RULE)
+    w.set("binary_sensor.s1", "on")
+    t = trace(w)
+    assert t["status"] == "error" and t["reason"] == ("service failed" if raising else "target unavailable")
+    w.set("binary_sensor.s1", "off")
+    t = trace(w)
+    assert t["verdict"] is False and t["status"] == "ok" and "reason" not in t
+    assert t["last"]["error"] == ("service failed" if raising else "target unavailable")
 
 
 def test_a_flapping_target_after_a_good_resend_gets_nothing_more():
@@ -1092,10 +1121,11 @@ def test_held_on_a_saved_rule_counts_from_last_changed():
 
 
 def test_held_uses_the_latest_last_changed_and_now_when_absent():
-    w = World(binary_sensor__m="off", binary_sensor__m2="off")
-    w.changed.update({"binary_sensor.m": 100.0, "binary_sensor.m2": 900.0})
-    rules = [rule("r", [held("m", "m2", seconds=300)]), rule("q", [held("m", "gone", seconds=300)])]
-    saved(w, [plan([HALL, HALL2], rules)])
+    w = World(binary_sensor__m="off", binary_sensor__m2="off", binary_sensor__m3="off")
+    w.changed.update({"binary_sensor.m": 100.0, "binary_sensor.m2": 900.0})  # m3: HA does not know its last_changed
+    hall3 = dev("m3", "motion_sensor", "Hall 3", motion="binary_sensor.m3")
+    rules = [rule("r", [held("m", "m2", seconds=300)]), rule("q", [held("m", "m3", seconds=300)])]
+    saved(w, [plan([HALL, HALL2, hall3], rules)])
     assert sorted(t[0] for t in w.pending()) == [1200.0, 1300.0]
 
 
@@ -1108,6 +1138,19 @@ def test_held_with_a_rule_source_counts_from_the_save():
     assert trace(w, "b")["verdict"] is True
     w.set("binary_sensor.m", "on")  # the rule's verdict changes: held again from now
     assert trace(w, "b")["verdict"] is False and w.pending() == []
+
+
+def test_held_save_skips_a_rule_source_without_a_verdict():
+    """review-fixes-d S2: a source without a value at a changed Save is skipped whatever its type (0.12.1: unknown at
+    Save counts as long ago): a rule source without a verdict or a missing device no longer restarts the count."""
+    w = World(binary_sensor__m="off", binary_sensor__u="unavailable")
+    w.changed["binary_sensor.m"] = 0.0
+    unknown = dev("u", "motion_sensor", "U", motion="binary_sensor.u")
+    rules = [rule("a", ["u"]), rule("b", [held("m", {"rule": "a"}, state="off", seconds=60)]),
+             rule("c", [held("m", "gone", state="off", seconds=60)])]
+    saved(w, [plan([HALL, unknown], rules)])
+    assert trace(w, "a")["verdict"] is None
+    assert trace(w, "b")["verdict"] is True and trace(w, "c")["verdict"] is True and w.pending() == []
 
 
 def test_held_on_state_restarts_on_a_change():

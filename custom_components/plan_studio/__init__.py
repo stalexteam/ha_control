@@ -45,6 +45,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception:  # noqa: BLE001 - the editor panel must load even when the container runtime cannot start
             # Without data["live"], subscribe answers `not_loaded` and save/delete skip the reload.
             _LOGGER.exception("container runtime failed to start; the panel loads without live state and events")
+            # What it armed before failing (rule timers, tracking, the start waits) must not run on next to the
+            # runtime of a later entry reload; its stores are not written (it may not have read them).
+            try:
+                await live.async_stop(save=False)
+            except Exception:  # noqa: BLE001 - the setup goes on; the start error is logged above
+                _LOGGER.exception("stopping the runtime that failed to start failed")
         else:
             data["live"] = live
     if not data.get("static_registered"):

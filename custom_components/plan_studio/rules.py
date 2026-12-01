@@ -7,7 +7,7 @@ import json
 import logging
 import math
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
-from typing import Callable
+from typing import Callable, Iterator
 
 try:
     from . import daylight
@@ -1099,24 +1099,36 @@ class RuleEngine:
                 self._day_reads.setdefault(eid, []).append(dk)
         state: dict[Key, int] = {}
 
-        def visit(key: Key) -> None:
-            state[key] = 1
-            for i in (p for top in self._rules[key].all_inputs for p in top.parts()):
-                ref = (key[0], i.rule) if i.rule is not None else None
-                if ref is None or ref not in self._rules:
-                    continue
-                if state.get(ref) == 1:
-                    i.cyclic = True
-                    continue
-                if ref not in state:
-                    visit(ref)
-                self._consumers.setdefault(ref, []).append(key)
-            state[key] = 2
-            self._order[key] = len(self._order)
+        def parts(key: Key) -> "Iterator[_Input]":
+            return (p for top in self._rules[key].all_inputs for p in top.parts())
 
-        for key in self._rules:
-            if key not in state:
-                visit(key)
+        # depth-first without recursion (a chain of references may be longer than Python's recursion limit); a
+        # reference is linked once its rule is done, before the next input of the consumer, as a recursive walk would
+        for root in self._rules:
+            if root in state:
+                continue
+            state[root] = 1
+            stack: list[tuple[Key, Iterator[_Input]]] = [(root, parts(root))]
+            while stack:
+                key, inputs = stack[-1]
+                for i in inputs:
+                    ref = (key[0], i.rule) if i.rule is not None else None
+                    if ref is None or ref not in self._rules:
+                        continue
+                    if state.get(ref) == 1:
+                        i.cyclic = True
+                        continue
+                    if ref not in state:
+                        state[ref] = 1
+                        stack.append((ref, parts(ref)))
+                        break
+                    self._consumers.setdefault(ref, []).append(key)
+                else:
+                    state[key] = 2
+                    self._order[key] = len(self._order)
+                    stack.pop()
+                    if stack:
+                        self._consumers.setdefault(key, []).append(stack[-1][0])
         for key, rule in self._rules.items():
             reads = [eid for top in rule.all_inputs for p in top.parts() for eid in p.reads]
             timed = [rule.timed.eid] if rule.timed is not None and rule.timed.eid else []
@@ -1361,9 +1373,9 @@ class RuleEngine:
         source or when HA does not know it)."""
         stamps = []
         for s, m in zip(i.sources, i.mem):
+            if m is None:
+                continue  # no data now (a device, or a rule without a verdict): unknown at Save counts as long ago
             at = self._changed_at(s.eid) if s.rule is None and s.eid else None
-            if m is None and at is not None:
-                continue  # no data now: its last_changed is the outage, which never counts
             stamps.append(now if at is None else min(at, now))  # -inf (long ago) stays -inf
         return max(stamps)
 
@@ -1478,6 +1490,9 @@ class RuleEngine:
             if s.waiting:
                 s.entry["error"] = s.waiting
         rule.sent = []
+        # the failure was the previous firing's (its entry keeps why); a new verdict without actions or behind a
+        # closed gate never reaches _refresh
+        rule.failed = None
 
     def _fire(self, rule: _Rule, actions: "list[_Action]", why: str, announce: bool = False) -> None:
         if not announce or self._loading or self._booting or self._starting:
