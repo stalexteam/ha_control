@@ -52,6 +52,7 @@ def ws_info(hass, connection, msg):
 @websocket_api.websocket_command(
     {vol.Required("type"): "plan_studio/readings/get", vol.Required("entity_ids"): vol.All([str], vol.Length(max=200))}
 )
+@websocket_api.require_admin
 @callback
 def ws_readings_get(hass, connection, msg):
     """Report statistics (last, period in epoch / duration ms, count) of tracked entities; unknown ones have count 0."""
@@ -63,6 +64,7 @@ def ws_readings_get(hass, connection, msg):
 
 
 @websocket_api.websocket_command({vol.Required("type"): "plan_studio/plans/list"})
+@websocket_api.require_admin
 @callback
 def ws_list(hass, connection, msg):
     connection.send_result(msg["id"], {"plans": _store(hass).list()})
@@ -71,6 +73,7 @@ def ws_list(hass, connection, msg):
 @websocket_api.websocket_command(
     {vol.Required("type"): "plan_studio/plans/get", vol.Required("plan_id"): str}
 )
+@websocket_api.require_admin
 @callback
 def ws_get(hass, connection, msg):
     plan = _store(hass).get(msg["plan_id"])

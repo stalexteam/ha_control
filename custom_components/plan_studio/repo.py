@@ -115,10 +115,11 @@ def _validate_vent(r: dict, v: object) -> None:
 
 
 def _validate_boiler(r: dict, b: object) -> None:
-    """A boiler rule: device, button and an optional grid limit; no inputs, gate, vent or actions."""
-    if not isinstance(b, dict) or not {"device", "button"} <= set(b) <= {"device", "button", "grid"}:
-        raise vol.Invalid("rule boiler needs device, button and optionally grid")
-    if not _is_id(b["device"]) or not _is_id(b["button"]) or b["device"] == b["button"]:
+    """A boiler rule: device, an optional button (none = always auto) and an optional grid limit; no inputs, gate,
+    vent or actions."""
+    if not isinstance(b, dict) or "device" not in b or not set(b) <= {"device", "button", "grid"}:
+        raise vol.Invalid("rule boiler needs device and optionally button and grid")
+    if not _is_id(b["device"]) or ("button" in b and (not _is_id(b["button"]) or b["device"] == b["button"])):
         raise vol.Invalid("rule boiler needs two different device ids")
     if "grid" in b:
         g = b["grid"]
@@ -379,10 +380,12 @@ def _validate_rules(rules: object, devices: dict) -> None:
             if not isinstance(actions, list):
                 raise vol.Invalid(f"rule {key} must be a list")
             for a in actions:
+                if isinstance(a, dict) and a.get("do") == "open":
+                    raise vol.Invalid("rule action cannot open a valve")  # rules may only close valves
                 if isinstance(a, dict) and a.get("do") in ANNOUNCE:
                     _validate_announce(a, devices)
-                elif not isinstance(a, dict) or not _is_id(a.get("device")) or a.get("do") not in ("on", "off", "open", "close"):
-                    raise vol.Invalid("rule action needs a device and do on/off/open/close/say/play/notify")
+                elif not isinstance(a, dict) or not _is_id(a.get("device")) or a.get("do") not in ("on", "off", "close"):
+                    raise vol.Invalid("rule action needs a device and do on/off/close/say/play/notify")
         if "vent" in r:
             _validate_vent(r, r["vent"])
         if "boiler" in r:

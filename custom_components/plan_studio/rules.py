@@ -936,8 +936,9 @@ class RuleEngine:
 
     def _load_boiler(self, rule: _Rule, prev: "_Rule | None", modes: "dict | None") -> bool:
         """Keep the state of the same boiler (device, button, grid block and relay unchanged); a boiler not loaded yet
-        takes its stored mode; any other one starts manual. True when the rule was disabled while auto and its last
-        command was on: the relay must go off (no inverter protection without the rule)."""
+        takes its stored mode; any other one starts manual. A boiler without a button is auto whenever it is enabled
+        (nothing stored). True when the rule was disabled while auto and its last command was on: the relay must go
+        off (no inverter protection without the rule)."""
         b = rule.boiler
         assert b is not None
         old = prev.boiler if prev is not None else None
@@ -949,11 +950,13 @@ class RuleEngine:
             if prev.enabled and not rule.enabled and b.mode == "auto":
                 b.manual()
                 return b.relay is not None and b.relay_state(self._lookup) == "on"
-            return False
-        b.seen = b.relay_state(self._lookup)
-        stored = self._modes.get(rule.key[0], {}).get(rule.key[1]) if prev is None and modes is not None else None
-        if stored == "auto" and rule.enabled:
-            b.enter_auto(self._now(), b.seen)  # evaluated once the boot phase is over (started())
+        else:
+            b.seen = b.relay_state(self._lookup)
+            stored = self._modes.get(rule.key[0], {}).get(rule.key[1]) if prev is None and modes is not None else None
+            if stored == "auto" and rule.enabled:
+                b.enter_auto(self._now(), b.seen)  # evaluated once the boot phase is over (started())
+        if b.always and rule.enabled:
+            b.enter_auto(self._now(), b.seen)  # no-op while auto; evaluated once the boot phase is over
         return False
 
     def _load_timed(self, rule: _Rule, prev: "_Rule | None", runs: "dict | None") -> bool:
@@ -2759,10 +2762,11 @@ class RuleEngine:
             self._flush()
 
     def modes(self) -> "dict[str, dict[str, str]]":
-        """The boiler modes {plan id: {rule id: 'auto' | 'manual'}} of every loaded boiler rule."""
+        """The boiler modes {plan id: {rule id: 'auto' | 'manual'}} of every loaded boiler rule with a button (one
+        without a button is always auto: nothing to store)."""
         out: dict[str, dict[str, str]] = {}
         for (pid, rid), rule in self._rules.items():
-            if rule.boiler is not None:
+            if rule.boiler is not None and not rule.boiler.always:
                 out.setdefault(pid, {})[rid] = rule.boiler.mode
         return out
 

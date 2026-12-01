@@ -82,9 +82,11 @@ class Boiler:
         switchable = not (isinstance(props, dict) and props.get("kind") == "equipment" and props.get("controllable") is not True)
         self.relay = relay if switchable and relay and relay.split(".", 1)[0] in RELAY_DOMAINS else None
         self.power = _bound(dev, "power")
+        # no button: always auto, never manual (owner decisions 2026-12-01 §1); nothing stored, no mode events
+        self.always = self.button is None
         btn = devices.get(self.button) if self.button else None
         btn_props = btn.get("props") if btn else None
-        button_ok = isinstance(btn_props, dict) and btn_props.get("kind") in BUTTONS
+        button_ok = self.always or (isinstance(btn_props, dict) and btn_props.get("kind") in BUTTONS)
         grid = raw.get("grid") if isinstance(raw.get("grid"), dict) else None
         block_id = _str(grid.get("block")) if grid else None
         block = blocks.get(block_id) if block_id else None
@@ -162,12 +164,18 @@ class Boiler:
         while auto): the mode becomes manual. A return from no data is never a take-over, nor is a change to the
         rule's outstanding command (HA keeps a call's context only ~5 s; a slow relay confirms later without it).
         own: any Plan Studio context, so another rule switching the relay is not a take-over either (that is a
-        configuration conflict, not a human). An on <-> off change by anyone starts the settle time."""
+        configuration conflict, not a human). An on <-> off change by anyone starts the settle time.
+        Without a button there is no take-over: the mode stays auto, and a switch-off starts the usual 15 s wait
+        before auto switches the relay on again."""
         redone = self.mode == "manual" and self.phase == "done" and relay == "on" and self.seen != "on"
         switch = self.see(relay, now)
         human = active and self.mode == "auto" and not own and switch and relay != self.cmd
         if redone:
             self.phase = None  # switched on again after heating done: "heating done" no longer describes the relay
+        if human and self.always:
+            if relay == "off":
+                self.last_off = now
+            return False
         if human:
             self.manual()
         return human
@@ -260,6 +268,8 @@ class Boiler:
         self.phase = "heating"
         # never switched on into a possible overload while undecided; a relay that is on stays on
         do = None if undecided else self._want("on", relay, now)
+        if self.always:
+            return do, "auto"  # no "heating done" without a button: the boiler's own thermostat ends heating
         if self.last_on is not None and now - self.last_on < ON_WAIT:
             self.until = self.last_on + ON_WAIT
             return do, "auto"

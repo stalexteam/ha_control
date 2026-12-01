@@ -242,10 +242,14 @@ def test_validate_plan_boiler_rule():
     validate_plan({**plan("p"), "rules": [boiler_rule()]})
     validate_plan({**plan("p"), "rules": [boiler_rule(boiler={"device": "d", "button": "w"})]})
     validate_plan({**plan("p"), "rules": [boiler_rule(boiler={"device": "d", "button": "w", "grid": {"block": "g", "limit": 0.5, "nominal": 1}})]})
+    # 0.31.0: the button is optional (no button = always auto)
+    validate_plan({**plan("p"), "rules": [boiler_rule(boiler={"device": "d"})]})
+    validate_plan({**plan("p"), "rules": [boiler_rule(boiler={"device": "d", "grid": {"block": "g", "limit": 3000, "nominal": 1400}})]})
     base = {"device": "d", "button": "w", "grid": {"block": "g", "limit": 3000, "nominal": 1400}}
     g = base["grid"]
     bad = [
-        {"device": "d"}, {"button": "w"}, {**base, "extra": 1}, "x", {**base, "button": "d"}, {**base, "device": ""}, {**base, "button": 3},
+        {"button": "w"}, {**base, "extra": 1}, "x", {**base, "button": "d"}, {**base, "device": ""}, {**base, "button": 3},
+        {**base, "button": ""}, {**base, "button": None}, {"device": "d", "button": None}, {"device": ""}, {},
         {**base, "grid": "x"}, {**base, "grid": {"block": "g", "limit": 1}}, {**base, "grid": {**g, "extra": 1}},
         {**base, "grid": {**g, "block": ""}}, {**base, "grid": {**g, "limit": 0}}, {**base, "grid": {**g, "nominal": -1}},
         {**base, "grid": {**g, "limit": True}}, {**base, "grid": {**g, "nominal": "5"}}, {**base, "grid": {**g, "limit": float("nan")}},
@@ -281,11 +285,23 @@ def test_validate_plan_leak_rule():
             validate_plan({**plan("p"), "rules": [leak_rule(leak=b)]})
     for kw in (
         {"inputs": ref("x")}, {"combine": "all"}, {"onDelay": 5}, {"offDelay": 5}, {"gate": {"source": {"sun": True}}},
-        {"onTrue": [{"device": "f", "do": "close"}]}, {"onFalse": [{"device": "f", "do": "open"}]},
+        {"onTrue": [{"device": "f", "do": "close"}]}, {"onFalse": [{"device": "f", "do": "close"}]},
         {"vent": {"sensor": "a", "than": "b", "above": 9, "below": 5}}, {"boiler": {"device": "d", "button": "w"}},
     ):
         with pytest.raises(vol.Invalid, match="rule (leak|vent|boiler)"):
             validate_plan({**plan("p"), "rules": [leak_rule(**kw)]})
+
+
+def test_validate_plan_rejects_opening_a_valve_in_every_action_list():
+    """0.31.0 (owner decisions §2): rules may only close valves; an open action is rejected in every list."""
+    opening = {"device": "v", "do": "open"}
+    for key in ("onTrue", "onFalse"):
+        with pytest.raises(vol.Invalid, match="rule action cannot open a valve"):
+            validate_plan({**plan("p"), "rules": [rule(**{key: [opening]})]})
+        validate_plan({**plan("p"), "rules": [rule(**{key: [{"device": "v", "do": "close"}]})]})
+    for key in ("on", "off", "toggle", "auto"):
+        with pytest.raises(vol.Invalid, match="rule control action needs a device and do on/off/toggle/close"):
+            validate_plan({**plan("p"), "rules": [control_rule(control=ctl(**{key: [opening]}))]})
 
 
 def test_validate_plan_old_leak_condition_rule_still_valid():

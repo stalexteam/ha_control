@@ -335,3 +335,20 @@ def test_no_event_from_or_to_a_disabled_rule():
     w.press("mb1", "toggle")
     w.press("mb1", "auto")
     assert said(w) == [SOUND]
+
+
+# --- 0.31.0: a boiler rule without a button is always auto: no mode events (owner decisions §1) ---------------
+
+def test_a_boiler_without_a_button_gives_no_events():
+    nb = boiler_rule(grid=None, rid="boiler", device="boil", button=None, name="Boiler")
+    w = loaded([nb, lc("all", ALL[2:], on=[SAY])])
+    assert w.calls == [RELAY_ON] and w.tr("boiler")["boiler"]["mode"] == "auto"
+    w.set("switch.relay", "on", own=True)
+    w.set("sensor.bp", "1380", W)
+    w.advance(w.t + 60)
+    w.set("sensor.bp", "0", W)  # heating done: stays auto
+    w.set("switch.relay", "off")  # switched off elsewhere: stays auto
+    w.advance(w.t + 15)
+    w.press("bb", "auto")  # not its button
+    assert said(w) == [] and w.tr("boiler")["boiler"]["mode"] == "auto"
+    assert w.calls == [RELAY_ON, RELAY_ON]

@@ -2,6 +2,7 @@
 
 import asyncio
 import datetime
+import functools
 import importlib
 import importlib.util
 import math
@@ -23,6 +24,24 @@ def _module(name, **attrs):
 
 
 ZONE = datetime.timezone(datetime.timedelta(hours=2), "TEST")  # stands for HA's configured zone
+ADMIN = types.SimpleNamespace(is_admin=True)  # connection.user of an administrator
+USER = types.SimpleNamespace(is_admin=False)
+
+
+class Unauthorized(Exception):
+    """Stands for homeassistant.exceptions.Unauthorized (HA answers it with an "unauthorized" error)."""
+
+
+def _require_admin(fn):
+    """As HA's websocket_api.require_admin: a connection whose user is not an administrator raises Unauthorized."""
+    @functools.wraps(fn)
+    def with_admin(hass, connection, msg):
+        user = connection.user
+        if user is None or not user.is_admin:
+            raise Unauthorized()
+        return fn(hass, connection, msg)
+
+    return with_admin
 
 
 def _mark(f):
@@ -161,7 +180,7 @@ def env(monkeypatch):
     ws = _module(
         "homeassistant.components.websocket_api",
         websocket_command=command,
-        require_admin=lambda fn: fn,
+        require_admin=_require_admin,
         async_response=lambda fn: fn,
         event_message=lambda i, ev: {"id": i, "type": "event", "event": ev},
         async_register_command=lambda hass, fn: None,
@@ -324,6 +343,7 @@ def test_rules_subscribe_sends_result_then_full_then_changes(env):
         hass.data["plan_studio"]["live"] = live
         sent, subs = [], {}
         conn = types.SimpleNamespace(
+            user=ADMIN,
             subscriptions=subs,
             send_result=lambda i, r=None: sent.append(("result", i)),
             send_message=lambda m: sent.append(("msg", m)),
@@ -1319,6 +1339,38 @@ def test_info_answers_the_manifest_version(env):
     assert "plan_studio/info" in env.cmds
 
 
+def test_reading_plans_and_readings_needs_an_administrator_info_does_not(env):
+    """0.31.0 (owner decisions §3): plans/list, plans/get and readings/get are admin-only; info stays open."""
+    async def go():
+        hass = FakeHass()
+        live = await _start(env, hass)
+        hass.data["plan_studio"]["live"] = live
+        hass.data["plan_studio"]["store"] = types.SimpleNamespace(
+            list=lambda: [{"id": "p1", "name": "P", "revision": 1}], get=lambda pid: {"id": pid})
+        hass.data["plan_studio"]["manifest_version"] = "9.8.7"
+        reads = [("plan_studio/plans/list", {"id": 1}), ("plan_studio/plans/get", {"id": 2, "plan_id": "p1"}),
+                 ("plan_studio/readings/get", {"id": 3, "entity_ids": ["sensor.a"]})]
+        sent = []
+        for user in (USER, None):
+            conn = types.SimpleNamespace(user=user, send_result=lambda i, r=None: sent.append((i, r)),
+                                         send_error=lambda *a: sent.append(a))
+            for t, msg in reads:
+                with pytest.raises(Unauthorized):
+                    env.cmds[t](hass, conn, msg)
+            assert sent == []
+            env.cmds["plan_studio/info"](hass, conn, {"id": 4})
+            assert sent == [(4, {"version": "9.8.7"})]
+            sent.clear()
+        conn = types.SimpleNamespace(user=ADMIN, send_result=lambda i, r=None: sent.append((i, r)),
+                                     send_error=lambda *a: sent.append(a))
+        for t, msg in reads:
+            env.cmds[t](hass, conn, msg)
+        assert sent == [(1, {"plans": [{"id": "p1", "name": "P", "revision": 1}]}), (2, {"plan": {"id": "p1"}}),
+                        (3, {"readings": {"sensor.a": {"last": None, "period": None, "count": 0}}})]
+
+    asyncio.run(go())
+
+
 def _ev(eid, new, old=None):
     return types.SimpleNamespace(data={"entity_id": eid, "old_state": old, "new_state": new}, context=Context())
 
@@ -1438,7 +1490,8 @@ def test_readings_get_command(env):
         hass.data["plan_studio"]["live"] = live
         live.readings.report("sensor.a", "1", 10.0)
         sent = []
-        conn = types.SimpleNamespace(send_result=lambda i, r=None: sent.append((i, r)), send_error=lambda *a: sent.append(a))
+        conn = types.SimpleNamespace(user=ADMIN, send_result=lambda i, r=None: sent.append((i, r)),
+                                     send_error=lambda *a: sent.append(a))
         env.cmds["plan_studio/readings/get"](hass, conn, {"id": 7, "entity_ids": ["sensor.a", "sensor.b"]})
         assert sent == [(7, {"readings": {
             "sensor.a": {"last": 10000, "period": None, "count": 1},
@@ -2841,6 +2894,7 @@ def test_virtual_subscribe_sends_result_then_the_states_then_every_change(env):
         hass.data["plan_studio"]["live"] = live
         sent, subs = [], {}
         conn = types.SimpleNamespace(
+            user=ADMIN,
             subscriptions=subs,
             send_result=lambda i, r=None: sent.append(("result", i)),
             send_message=lambda m: sent.append(("msg", m)),

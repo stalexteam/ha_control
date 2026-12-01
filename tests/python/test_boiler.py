@@ -19,7 +19,7 @@ WALL = dev("ws", "wall_switch", "Wall", state="switch.relay")
 
 
 def boiler_rule(grid=GRID, rid="r", device="b", button="btn", name="Boiler", **extra):
-    b = {"device": device, "button": button}
+    b = {"device": device} if button is None else {"device": device, "button": button}  # None: no button (always auto)
     if grid is not None:
         b["grid"] = dict(grid)
     return rule(rid, [], name=name, boiler=b, **extra)
@@ -1621,3 +1621,150 @@ def test_b1_a_lost_button_on_followed_by_an_auto_press_switches_on():
     assert w.calls == [ON, ON] and w.b()["phase"] == "heating"
     w.advance(w.t + 120)
     assert w.calls == [ON, ON]
+
+
+# --- 0.31.0: a boiler rule without a button is always auto (owner decisions §1) ---------------------------------
+
+def nb_heating(**states):
+    """A boiler rule without a button: auto from the load, the relay on and the boiler drawing 1380 W, past 60 s."""
+    w = loaded([boiler_rule(button=None)], **states)
+    assert w.calls == [ON]
+    w.set("switch.relay", "on", own=True)
+    w.set("sensor.bp", "1380", W)
+    w.set("sensor.grid", "1900", W)
+    w.advance(w.t + 60)
+    assert w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
+    w.calls.clear()
+    return w
+
+
+def test_no_button_is_auto_from_the_load_and_switches_on():
+    w = loaded([boiler_rule(button=None)])
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [ON] and t["status"] == "ok" and t["verdict"] is True
+    assert t["boiler"]["mode"] == "auto" and t["boiler"]["phase"] == "heating"
+    assert "until" not in t["boiler"]  # no "heating done" check: no grace countdown
+    assert t["last"]["action"] == "on" and t["last"]["reason"] == "auto"
+    assert w.engine.modes() == {} and w.saved == []
+
+
+def test_no_button_needs_no_button_device():
+    w = BWorld()
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None)], devices=[BOILER])], boot=False)
+    t = w.engine.snapshot("p")["r"]
+    assert t["status"] == "ok" and w.calls == [ON] and t["boiler"]["mode"] == "auto"
+
+
+def test_no_button_heating_done_keeps_auto_and_the_relay_on():
+    w = nb_heating()
+    w.set("sensor.grid", "520", W)  # the boiler's thermostat ended heating
+    w.set("sensor.bp", "0", W)
+    w.set("sensor.grid", "500", W)
+    w.advance(w.t + 3600)
+    w.set("sensor.grid", "510", W)
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [] and t["verdict"] is True
+    assert t["boiler"]["mode"] == "auto" and t["boiler"]["phase"] == "heating" and "until" not in t["boiler"]
+    assert w.saved == []
+
+
+def test_no_button_obeys_the_limit_and_the_blackout():
+    w = nb_heating()
+    w.set("sensor.grid", "4200", W)  # kettle: 4220 > 3000
+    assert w.calls == [OFF] and w.b()["phase"] == "limit" and w.b()["mode"] == "auto"
+    w.set("switch.relay", "off", own=True)
+    w.set("sensor.bp", "0", W)
+    w.advance(w.t + 10)  # the readings settle after the relay change
+    w.set("sensor.grid", "800", W)  # kettle off
+    t0 = w.t
+    assert w.b()["phase"] == "waiting" and w.b()["until"] == int((t0 + 15) * 1000)
+    w.advance(t0 + 14.9)
+    assert w.calls == [OFF]
+    w.advance(t0 + 15)
+    assert w.calls == [OFF, ON] and w.b()["phase"] == "heating"
+    w.set("switch.relay", "on", own=True)
+    w.set("sensor.grid", "unavailable")  # blackout: never delayed
+    assert w.calls == [OFF, ON, OFF] and w.b()["phase"] == "blackout" and w.b()["mode"] == "auto"
+    assert w.saved == []
+
+
+def test_no_button_a_relay_switched_off_elsewhere_stays_auto_and_is_switched_on_after_15_s():
+    w = nb_heating()
+    w.set("switch.relay", "off")  # not own: by hand or in the HA UI
+    t0 = w.t
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [] and t["boiler"]["mode"] == "auto" and t["boiler"]["phase"] == "waiting"
+    assert t["boiler"]["until"] == int((t0 + 15) * 1000) and t["verdict"] is True
+    w.set("sensor.bp", "0", W)
+    w.set("sensor.grid", "520", W)
+    w.advance(t0 + 14.9)
+    assert w.calls == []  # no fight inside the wait
+    w.advance(t0 + 15)
+    assert w.calls == [ON] and w.b()["phase"] == "heating" and w.b()["mode"] == "auto"
+    assert w.saved == []
+
+
+def test_no_button_a_relay_switched_back_on_inside_the_wait_is_left_on():
+    w = nb_heating()
+    w.set("switch.relay", "off")
+    w.advance(w.t + 5)
+    w.set("switch.relay", "on")
+    w.advance(w.t + 60)
+    assert w.calls == [] and w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
+
+
+def test_no_button_a_relay_switched_on_elsewhere_during_the_limit_is_switched_off_once_the_meters_settle():
+    """No button, no manual: the limit protects the inverter whoever switches the relay on (settle time unchanged)."""
+    w = nb_heating()
+    w.set("sensor.grid", "4200", W)
+    w.set("switch.relay", "off", own=True)
+    w.set("sensor.bp", "0", W)
+    w.advance(w.t + 30)
+    w.set("switch.relay", "on")  # by hand while the kettle still runs
+    t0 = w.t
+    assert w.calls == [OFF] and w.b()["mode"] == "auto" and w.b()["phase"] == "limit"
+    w.advance(t0 + 10)
+    assert w.calls == [OFF, OFF] and w.b()["mode"] == "auto"
+
+
+def test_no_button_ignores_every_intent():
+    w = nb_heating()
+    for intent in (("toggle",), ("set", "off"), ("auto",)):
+        w.press(*intent)
+    assert w.calls == [] and w.b()["mode"] == "auto"
+
+
+def test_no_button_stores_no_mode_and_drops_a_stale_stored_one():
+    w = loaded([boiler_rule(button=None)], modes={"p": {"r": "manual"}})
+    assert w.b()["mode"] == "auto" and w.calls == [ON]
+    assert w.engine.modes() == {} and w.saved == [{}]
+
+
+def test_no_button_at_ha_start_waits_for_the_start_then_heats():
+    w = BWorld()
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None)])], boot=True, modes={})
+    assert w.calls == [] and w.b()["mode"] == "auto" and w.b()["phase"] is None
+    w.engine.started()
+    assert w.calls == [ON] and w.b()["phase"] == "heating" and w.saved == []
+
+
+def test_no_button_disabled_switches_off_and_enabled_again_is_auto():
+    w = nb_heating()
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None, enabled=False)])])
+    t = w.engine.snapshot("p")["r"]
+    assert w.calls == [OFF] and t["status"] == "disabled" and t["last"]["reason"] == "rule disabled"
+    w.set("switch.relay", "off", own=True)
+    w.set("sensor.grid", "520", W)
+    w.set("sensor.bp", "0", W)
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None)])])
+    t0 = w.t
+    assert w.b()["mode"] == "auto" and w.b()["phase"] == "waiting"
+    w.advance(t0 + 15)
+    assert w.calls == [OFF, ON] and w.saved == []
+
+
+def test_a_save_removing_the_button_of_an_auto_rule_keeps_the_relay_on():
+    w = heating()
+    w.engine.load_plans([boiler_plan([boiler_rule(button=None)])])
+    assert w.calls == [] and w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
+    assert w.saved[-1] == {}
