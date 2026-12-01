@@ -279,7 +279,7 @@ export class PlanSession {
   }
 
   async doSave(): Promise<void> {
-    if (!this.h.plan || this.h.save.state === 'saving' || this.h.switching) return;
+    if (!this.h.plan || this.busy()) return; // no save while another save, a delete or a plan fetch runs
     const sent = this.currentPlan();
     await this.h.save.save(sent);
     this.keepSaved(sent);
@@ -288,7 +288,7 @@ export class PlanSession {
   }
 
   async doOverwrite(): Promise<void> {
-    if (!this.h.plan || this.h.save.state === 'saving' || this.h.switching) return;
+    if (!this.h.plan || this.busy()) return; // no save while another save, a delete or a plan fetch runs
     const sent = this.currentPlan();
     await this.h.save.overwrite(sent);
     this.keepSaved(sent);
@@ -303,7 +303,7 @@ export class PlanSession {
    * undo state, and a notice says so.
    */
   async doSaveAsNew(): Promise<void> {
-    if (!this.h.plan || this.h.save.state === 'saving' || this.h.switching) return;
+    if (!this.h.plan || this.busy()) return; // no save while another save, a delete or a plan fetch runs
     const name = `${this.h.plan.name} ${t('plan.copySuffix')}`;
     const oldId = this.h.plan.id;
     const cur = this.currentPlan();

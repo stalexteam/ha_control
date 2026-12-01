@@ -302,4 +302,28 @@ describe('plan switching (P4)', () => {
     await vi.waitFor(() => expect(el.deleting).toBe(false));
     expect(el.plan!.id).toBe(second.id);
   });
+
+  it('Ctrl+S, Overwrite or Save as new while a plan is being deleted sends no save', async () => {
+    const [first, second] = seed(plan('First', 1), plan('Second', 2));
+    const { hass, sent, hold } = gatedHass();
+    const el = await mount(hass);
+    expect(el.plan!.id).toBe(first.id);
+    await drawBox(el); // unsaved edits: a save would have something to send
+    const release = hold('plan_studio/plans/delete');
+    await press(el, '[data-action="delete-plan"]');
+    await press(el, '[data-action="delete-confirm"]');
+    expect(el.deleting).toBe(true);
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, composed: true }));
+    void el.doSave();
+    void el.session.doOverwrite();
+    void el.session.doSaveAsNew();
+    await new Promise(r => setTimeout(r, 0));
+    expect(sent.filter(m => m.type === 'plan_studio/plans/save')).toEqual([]);
+    release();
+    await vi.waitFor(() => expect(el.deleting).toBe(false));
+    expect(el.plan!.id).toBe(second.id);
+    expect(el.save.baseRevision).toBe(2);
+    expect(el.dialog).toBeNull();
+    expect(sent.filter(m => m.type === 'plan_studio/plans/save')).toEqual([]);
+  });
 });
