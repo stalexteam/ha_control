@@ -36,7 +36,7 @@ from .expected import BOUNCE_MAX, EXPIRE, Expected, expect, passing, service as 
 from .power import PowerHub, device_bindings, entity_ids as power_entity_ids
 from .readings import Readings
 from .repo import LIGHT_KINDS, brightness_ok
-from .rules import RuleEngine
+from .rules import LOOP, RuleEngine, _target
 from .runtime import Runtime
 from .store import PlanStore
 from .virtual import LOOP_REFUSE, Breaker, Virtual, device_id as virtual_device, devices as virtual_devices
@@ -49,6 +49,18 @@ CALL_TIMEOUT = 30  # seconds
 # s after a light's switch-off went out: it is sent once more when its device has repeatOff (a dimmer may drop an off
 # while its integration, e.g. an optimistic Zigbee2MQTT, reports off at once and the device never tells otherwise)
 REPEAT_OFF = 1
+# hand contexts remembered (user_command), as runtime.OWN_LIMIT: HA reuses a context for a few seconds, so only the
+# latest ones matter
+HAND_LIMIT = 200
+
+
+class CommandError(Exception):
+    """A device command of a dashboard card (LiveRuntime.user_command) that was refused or failed: code is the websocket
+    error code (not_ready, not_found, not_allowed, unavailable, failed), the message its text."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _pair(st: State | None) -> tuple[str, dict] | None:
@@ -137,6 +149,8 @@ class LiveRuntime:
         self._brightness: dict[str, int] = {}  # light entity -> brightness_pct of its turn_on, from the saved plans
         self._repeats: dict[str, CALLBACK_TYPE] = {}  # light entity -> cancel of its pending repeated switch-off
         self._repeat_offs: set[str] = set()  # light entities whose switch-off is sent twice, from the saved plans
+        # context ids of the device commands of dashboard cards (user_command): insertion ordered, the newest HAND_LIMIT
+        self._hand: dict[str, None] = {}
 
     async def async_start(self) -> None:
         # The v0.4 runtime store held persisted outputs; it is no longer used.
@@ -397,6 +411,9 @@ class LiveRuntime:
         # late; asked once per change of the state value, an attribute update is no change; a return from no data is
         # a fresh reading). Both consumers get it.
         own = self.runtime.is_own(context)
+        # A person's tap on a dashboard card (user_command): no wall switch press for the containers runtime, yet a
+        # person's change for the rules; never taken for a device switching back (a bounce).
+        hand = self._is_hand(context)
         was, now = (None if old is None else old[0]), (None if new is None else new[0])
         bounced = None
         if was != now:
@@ -404,8 +421,10 @@ class LiveRuntime:
             # the device left a command's state right after confirming it: up to BOUNCE_MAX times in a command episode
             # it is commanded once more and the change goes to the power hub only (the rules and the containers keep
             # reading the commanded state, _view); the next one goes everywhere and the sender shows "device switched
-            # back"
+            # back". A tap ends the window all the same (the person went elsewhere).
             bounced = self._expected.bounce(entity_id, now, at)
+            if hand:
+                bounced = None
             if bounced is not None and bounced[2] < BOUNCE_MAX and self._bounce_resend(
                     entity_id, bounced[0], bounced[1], own, bounced[2] + 1):
                 self.power.handle_state(entity_id)
@@ -420,7 +439,7 @@ class LiveRuntime:
             self.power.handle_state(entity_id)
             return
         # intents first (runtime listeners are synchronous): the engine must know them before the state change
-        self.runtime.handle_state(entity_id, old, new, context, own=own)
+        self.runtime.handle_state(entity_id, old, new, context, own=own or hand)
         self.power.handle_state(entity_id)
         self.engine.handle_state(entity_id, own=own)
         if bounced is not None and bounced[2] >= BOUNCE_MAX:
@@ -515,10 +534,11 @@ class LiveRuntime:
 
     async def _send(
         self, domain: str, service: str, entity_id: str | None, ctx: Context, by: object = None,
-        data: dict | None = None,
+        data: dict | None = None, hand: bool = False,
     ) -> None:
+        """hand: a person's command (user_command), passed to _virtual_set."""
         if virtual_device(entity_id) is not None:  # the integration's own switch: no Home Assistant call
-            self._virtual_set(entity_id, service, ctx, by)
+            self._virtual_set(entity_id, service, ctx, by, hand=hand)
             return
         self._arm()  # the wake for the retry / expiry of the expected state, once the call goes out
         service_data = {} if entity_id is None else {"entity_id": entity_id}
@@ -562,13 +582,15 @@ class LiveRuntime:
 
         task.add_done_callback(done)
 
-    def _virtual_set(self, entity_id: str, service: str, ctx: Context, by: object = None) -> None:
+    def _virtual_set(self, entity_id: str, service: str, ctx: Context, by: object = None, hand: bool = False) -> None:
         """A command to a virtual switch: the state is set now and its change goes the way of a Home Assistant state
         change with the command's (Plan Studio's) context, so its expected state is confirmed at once. Already in that
         state, or the device left the saved plans since the send: nothing changes and the expected state is used up
         (no retry, no "not confirmed"). A change the loop breaker refuses (virtual.Breaker) changes nothing either: its
         expected state is used up and the rule `by` that sent it shows "virtual switch loop"; the first refusal of an
-        episode is logged. A failure past the set is logged; the command itself succeeded."""
+        episode is logged. A failure past the set is logged; the command itself succeeded.
+        hand: a person's command (user_command, its context a hand context): it uses up no expected state and tells no
+        rule; a refused change raises RuntimeError("virtual switch loop")."""
         if self._stopped:
             return
         was = self.virtual.state(entity_id)
@@ -578,6 +600,10 @@ class LiveRuntime:
             _LOGGER.error("virtual switch %s changes too fast: a rule loop; changes refused for %d s", entity_id,
                           LOOP_REFUSE)
         if allowed != "ok" or was is None or not self.virtual.set(entity_id, state):
+            if hand:
+                if allowed != "ok":
+                    raise RuntimeError(LOOP)
+                return
             self._expected.arrived(entity_id, state, self._now())
             self._arm()
             if allowed != "ok":
@@ -595,6 +621,61 @@ class LiveRuntime:
             self._deliver(entity_id, (was, {}), (state, {}), (ctx.id, ctx.parent_id))
         except Exception:  # noqa: BLE001 - the state is set: a failing consumer is a bug to log, not a failed command
             _LOGGER.exception("virtual switch %s: delivering its change to %s failed", entity_id, state)
+
+    # --- a person's commands (dashboard cards) ---------------------------------
+
+    async def user_command(self, plan_id: str, device_id: str, do: str, user_id: str | None) -> None:
+        """Switch a device of a saved plan as a person's hand on its switch would (a dashboard card's tap): do is on,
+        off or toggle (from the state the entity really reads: on -> off, else on; not the commanded state a hidden
+        bounce shows the rules). The call goes through _send with a context of the user (the logbook names the person):
+        a light with a brightness gets it, a virtual switch is set at once (the loop breaker applies). It is awaited. A
+        pending repeated switch-off of the entity ends; a repeatOff light's switch-off is repeated (_repeat_later).
+        Nothing is recorded as an expected state: no retry, no bounce filter, no "not confirmed". The context is
+        remembered as a hand context: its change is no wall switch press for the containers runtime, yet a person's
+        change for the rules (_deliver).
+        Raises CommandError: not_ready (Home Assistant has not started), not_found (the plan or the device is not
+        saved), not_allowed (no rule could switch the device on: a valve, a sensor, a button, equipment without
+        Controllable), unavailable (the entity is missing, unavailable or unknown: nothing is sent), failed (the call
+        raised or timed out; a virtual switch refused the change: "virtual switch loop")."""
+        if self._hass.state is not CoreState.running:
+            raise CommandError("not_ready", "Home Assistant has not started yet")
+        plan = next((p for p in self._plans.plans() if isinstance(p, dict) and p.get("id") == plan_id), None)
+        if plan is None:
+            raise CommandError("not_found", "Plan not found")
+        levels = plan.get("levels")
+        device = next((
+            d for level in (levels if isinstance(levels, list) else []) if isinstance(level, dict)
+            for d in (level.get("devices") if isinstance(level.get("devices"), list) else [])
+            if isinstance(d, dict) and d.get("id") == device_id
+        ), None)
+        if device is None:
+            raise CommandError("not_found", "Device not found")
+        target = _target(device, "on")
+        if target is None:
+            raise CommandError("not_allowed", "This device is not switched on and off")
+        domain, _, entity_id = target
+        st = self._lookup(entity_id)
+        if st is None or st[0] in ("unavailable", "unknown"):
+            raise CommandError("unavailable", f"{entity_id} has no data")
+        service = ("turn_off" if st[0] == "on" else "turn_on") if do == "toggle" else f"turn_{do}"
+        ctx = Context(user_id=user_id)
+        self._remember_hand(ctx.id)
+        self._repeat_later(entity_id, domain, service)
+        try:
+            await self._send(domain, service, entity_id, ctx, hand=True)
+        except Exception as err:  # noqa: BLE001 - every failure is the card's answer
+            raise CommandError("failed", str(err) or type(err).__name__) from err
+
+    def _remember_hand(self, context_id: str) -> None:
+        """Register the context id of a person's command (user_command); the oldest goes first past HAND_LIMIT."""
+        self._hand.pop(context_id, None)
+        self._hand[context_id] = None
+        while len(self._hand) > HAND_LIMIT:
+            del self._hand[next(iter(self._hand))]
+
+    def _is_hand(self, context: tuple[str | None, str | None]) -> bool:
+        """True when the context id or its parent id belongs to a person's command (user_command)."""
+        return any(c is not None and c in self._hand for c in context)
 
     # --- expected states ("our optimistic") ------------------------------------
 

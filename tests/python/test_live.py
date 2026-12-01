@@ -52,10 +52,11 @@ def _mark(f):
 class Context:
     n = 0
 
-    def __init__(self):
+    def __init__(self, user_id=None):
         Context.n += 1
         self.id = f"ctx{Context.n}"
         self.parent_id = None
+        self.user_id = user_id
 
 
 class FakeStates:
@@ -3743,5 +3744,389 @@ def test_an_off_held_until_ha_has_started_is_repeated_1_s_after_its_actual_send(
         _fire([repeat])
         await asyncio.gather(*hass.tasks)
         assert [c[:3] for c in hass.services.calls] == [LAMP_OFF] * 2
+
+    asyncio.run(go())
+
+
+# --- the hand command: a dashboard card's tap switches a device as a person's hand on its switch would ----------------
+
+
+async def _refused(env, live, did, do="toggle", plan="p1"):
+    """(code, text) of the CommandError a tap answers."""
+    with pytest.raises(env.live.CommandError) as err:
+        await live.user_command(plan, did, do, "u1")
+    return err.value.code, str(err.value)
+
+
+def _rules_off(plan):
+    plan["rules"] = []
+    return plan
+
+
+def test_a_tap_toggles_from_the_state_the_entity_reads_and_on_off_are_literal(env):
+    async def go():
+        hass = FakeHass()
+        live = await _xstart(env, hass, _ws_plan(), [0.0], **WS_OFF)
+        await live.user_command("p1", "sw", "toggle", "u1")  # reads off: switched on
+        hass.states.d["switch.sock"] = "on"
+        await live.user_command("p1", "sw", "toggle", "u1")  # reads on: switched off
+        await live.user_command("p1", "sw", "on", "u1")  # literal, whatever it reads
+        hass.states.d["switch.sock"] = "off"
+        await live.user_command("p1", "sw", "off", "u1")
+        assert [c[:4] for c in hass.services.calls] == [
+            ("switch", s, {"entity_id": "switch.sock"}, True) for s in ("turn_on", "turn_off", "turn_on", "turn_off")]
+        assert [c[4].user_id for c in hass.services.calls] == ["u1"] * 4  # the logbook names the person
+        assert hass.tasks == []  # awaited: the answer is the call's outcome
+
+    asyncio.run(go())
+
+
+def test_a_tap_on_a_dimmer_carries_its_brightness(env):
+    """Review focus 4."""
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock, _bright_plan())
+        await live.user_command("p1", "lamp", "toggle", "u1")
+        hass.states.d["light.k"] = "on"
+        await live.user_command("p1", "lamp", "toggle", "u1")
+        assert _sent(hass) == [LAMP_ON, LAMP_OFF]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("state", [None, "unavailable", "unknown"])
+def test_a_tap_on_a_device_without_data_answers_unavailable_and_sends_nothing(env, state):
+    """Review focus 4."""
+    async def go():
+        hass = FakeHass()
+        live = await _xstart(env, hass, _ws_plan(), [0.0], **WS_OFF)
+        if state is None:
+            hass.states.d.pop("switch.sock")
+        else:
+            hass.states.d["switch.sock"] = state
+        for do in ("toggle", "on", "off"):
+            assert (await _refused(env, live, "sw", do))[0] == "unavailable"
+        assert hass.services.calls == [] and hass.tasks == []
+
+    asyncio.run(go())
+
+
+def test_a_tap_answers_not_found_and_not_allowed(env):
+    async def go():
+        hass = FakeHass()
+        plan = _ws_plan()
+
+        def dev(i, kind, bindings, props=None):
+            return {"id": i, "name": i, "props": {"kind": kind, **(props or {})}, "bindings": bindings}
+
+        plan["levels"][0]["devices"] += [
+            dev("valve", "valve", {"state": "valve.water"}),
+            dev("pir", "motion_sensor", {"motion": "binary_sensor.pir"}),
+            dev("eq", "equipment", {"control": "switch.eq"}),
+            dev("eq2", "equipment", {"control": "switch.eq2"}, {"controllable": True}),
+        ]
+        live = await _xstart(env, hass, plan, [0.0], **WS_OFF, **{
+            "valve.water": "open", "binary_sensor.pir": "off", "switch.eq": "off", "switch.eq2": "off"})
+        assert (await _refused(env, live, "sw", plan="nope"))[0] == "not_found"
+        assert (await _refused(env, live, "nope"))[0] == "not_found"
+        # a valve, a motion sensor, equipment without Controllable, a wall switch (a mode button)
+        for did in ("valve", "pir", "eq", "ws"):
+            for do in ("toggle", "on", "off"):
+                assert (await _refused(env, live, did, do))[0] == "not_allowed"
+        assert hass.services.calls == []
+        await live.user_command("p1", "eq2", "toggle", "u1")  # controllable equipment
+        assert _sent(hass) == [("switch", "turn_on", {"entity_id": "switch.eq2"})]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("core", [CoreState.not_running, CoreState.starting])
+def test_a_tap_before_ha_has_started_answers_not_ready(env, core):
+    async def go():
+        hass = FakeHass()
+        live = await _xstart(env, hass, _ws_plan(), [0.0], **WS_OFF)
+        hass.state = core
+        assert (await _refused(env, live, "sw"))[0] == "not_ready"
+        assert hass.services.calls == [] and hass.tasks == []
+
+    asyncio.run(go())
+
+
+def test_a_tap_whose_call_raises_or_hangs_answers_failed(env, monkeypatch):
+    async def go():
+        hass = FakeHass()
+        live = await _xstart(env, hass, _ws_plan(), [0.0], **WS_OFF)
+        hass.services.fail = "boom"
+        assert await _refused(env, live, "sw") == ("failed", "boom")
+        hass.services.fail = None
+
+        async def hang(*a, **k):
+            await asyncio.sleep(1)
+
+        monkeypatch.setattr(env.live, "CALL_TIMEOUT", 0.01)
+        hass.services.async_call = hang
+        assert await _refused(env, live, "sw") == ("failed", "TimeoutError")  # an error without text: its type
+
+    asyncio.run(go())
+
+
+def test_a_tap_on_a_light_whose_relay_is_its_wall_switch_button_is_no_press_and_the_mode_stays_auto(env):
+    """Review focus 3, Entrance: the light's relay is also the wall switch the light motion control rule takes as its
+    button (a flip of it = manual). A tap switches the relay, yet the mode never changes."""
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+
+        def dev(i, kind, bindings, props=None):
+            return {"id": i, "name": i, "props": {"kind": kind, **(props or {})}, "bindings": bindings}
+
+        plan = {"id": "p1", "levels": [{"devices": [
+            dev("lamp", "ceiling_light", {"control": "switch.relay"}),
+            dev("ws", "wall_switch", {"state": "switch.relay"}, {"autoByDoubleToggle": True}),
+            dev("pir", "motion_sensor", {"motion": "binary_sensor.pir"}),
+        ]}], "rules": [{
+            "id": "r1", "name": "Entrance", "zoneId": None, "combine": "any", "onDelay": 0, "offDelay": 180,
+            "inputs": [], "onTrue": [], "onFalse": [],
+            "motionLight": {"light": "lamp", "sensors": ["pir"], "minOn": 0, "buttons": ["ws"], "autoAfter": 0},
+        }]}
+        hass.states.changed["binary_sensor.pir"] = time.time()
+        live = await _xstart(env, hass, plan, clock, **{"switch.relay": "off", "binary_sensor.pir": "off"})
+        await live.user_command("p1", "lamp", "toggle", "u1")
+        (call,) = hass.services.calls
+        assert call[:3] == ("switch", "turn_on", {"entity_id": "switch.relay"})
+        _boiler_event(env, hass, "switch.relay", "on", ctx=call[4], old="off")  # the relay follows, the tap's context
+        await asyncio.gather(*hass.tasks)
+        tr = live.engine.snapshot("p1")["r1"]
+        assert _press(live, "ws") is None and tr["motionLight"]["mode"] == "auto" and live.engine.motion_modes() == {}
+        assert len(hass.services.calls) == 1
+        clock[0] = 110.0
+        _boiler_event(env, hass, "switch.relay", "off", old="on")  # the same by a hand on the wall switch: a press
+        assert _press(live, "ws")["value"] == "off"
+        assert live.engine.snapshot("p1")["r1"]["motionLight"]["mode"] == "manual"
+
+    asyncio.run(go())
+
+
+def test_a_tap_ends_a_timed_switch_run(env):
+    """Review focus 3."""
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _tstart(env, hass, _timed_plan())
+        live._now = lambda: clock[0]
+        live.engine.on_intent("p1", "btn", {"action": "toggle"})  # the run starts: on
+        await asyncio.gather(*hass.tasks)
+        _boiler_event(env, hass, "switch.relay", "on", ctx=hass.services.calls[0][4], old="off")
+        assert live.engine.snapshot("p1")["r1"]["timed"]["running"] is True
+        clock[0] = 5.0  # past the bounce window of the run's on
+        await live.user_command("p1", "v", "toggle", "u1")  # reads on: off
+        _boiler_event(env, hass, "switch.relay", "off", ctx=hass.services.calls[-1][4], old="on")
+        await asyncio.gather(*hass.tasks)
+        trace = live.engine.snapshot("p1")["r1"]
+        assert trace["timed"]["running"] is False and trace["last"]["reason"] == "ended: switched elsewhere"
+        assert _tcalls(hass) == ["turn_on", "turn_off"]
+
+    asyncio.run(go())
+
+
+def test_a_tap_pauses_an_outside_light_rule(env):
+    """Review focus 3."""
+    async def go():
+        hass = FakeHass()
+        live = await _ostart(env, hass)
+        await asyncio.gather(*hass.tasks)
+        assert [c[1] for c in hass.services.calls] == ["turn_on"]  # the start's on
+        await live.user_command("p1", "ext", "toggle", "u1")  # reads on: off
+        _boiler_event(env, hass, "switch.ext", "off", ctx=hass.services.calls[-1][4], old="on")
+        await asyncio.gather(*hass.tasks)
+        (key, saved), = _osaves()
+        assert list(saved["p1"]) == ["r1"] and live.engine.pauses() == saved
+        assert [c[1] for c in hass.services.calls] == ["turn_on", "turn_off"]  # the tap only: the rule is paused
+
+    asyncio.run(go())
+
+
+def test_a_tap_s_change_is_own_for_the_containers_and_a_person_s_change_for_the_rules(env):
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _xstart(env, hass, _ws_plan(), clock, **WS_OFF)
+        seen = _spy_engine(live)
+        await live.user_command("p1", "sw", "toggle", "u1")
+        tap = hass.services.calls[-1][4]
+        _boiler_event(env, hass, "switch.sock", "on", ctx=tap, old="off")
+        assert _press(live) is None and seen == [("switch.sock", False)]
+        # a change caused by the tap (an HA automation reacting to it: the tap's context is its parent): no press either
+        child = Context()
+        child.parent_id = tap.id
+        clock[0] = 10.0
+        _boiler_event(env, hass, "switch.sock", "off", ctx=child, old="on")
+        assert _press(live) is None and seen[-1] == ("switch.sock", False)
+        # Plan Studio's own context stays own for both
+        own = Context()
+        live.runtime.ignore_context(own.id)
+        clock[0] = 20.0
+        _boiler_event(env, hass, "switch.sock", "on", ctx=own, old="off")
+        assert _press(live) is None and seen[-1] == ("switch.sock", True)
+        # so does a change that brings the state a rule's command is on its way to
+        hass.states.d["switch.sock"] = "off"
+        clock[0] = 30.0
+        _boiler_event(env, hass, "binary_sensor.leak", "on", old="off")  # r1: socket on
+        await asyncio.gather(*hass.tasks)
+        assert "switch.sock" in live._expected._records
+        await live.user_command("p1", "sw", "toggle", "u1")  # reads off: on
+        _boiler_event(env, hass, "switch.sock", "on", ctx=hass.services.calls[-1][4], old="off")
+        assert _press(live) is None and seen[-1] == ("switch.sock", True)
+        assert "switch.sock" not in live._expected._records
+
+    asyncio.run(go())
+
+
+def test_the_hand_contexts_kept_are_the_newest_200(env):
+    async def go():
+        hass = FakeHass()
+        live = await _xstart(env, hass, _ws_plan(), [0.0], **WS_OFF)
+        for _ in range(201):
+            await live.user_command("p1", "sw", "on", "u1")
+        first, second = hass.services.calls[0][4], hass.services.calls[1][4]
+        _boiler_event(env, hass, "switch.sock", "on", ctx=second, old="off")  # the oldest one kept: no press
+        assert _press(live) is None
+        _boiler_event(env, hass, "switch.sock", "off", ctx=first, old="on")  # forgotten: a flip of the wall switch
+        assert _press(live)["value"] == "off"
+
+    asyncio.run(go())
+
+
+def test_a_tap_records_no_expected_state_and_a_bounce_after_it_goes_everywhere(env):
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock, _rules_off(_motion_plan()))
+        told = _told(live, "light.k")
+        await live.user_command("p1", "lamp", "toggle", "u1")
+        assert live._expected._records == {} and live._expected.next_at() is None  # no retry, no "not confirmed"
+        assert not [t for t in env.later if t["on"]]
+        tap = hass.services.calls[0][4]
+        clock[0] = 100.06
+        _boiler_event(env, hass, "light.k", "on", ctx=tap, old="off")
+        clock[0] = 100.07
+        _boiler_event(env, hass, "light.k", "off", ctx=tap, old="on")  # the dimmer switches back by itself
+        assert told == [("runtime", "on"), ("power", "on"), ("engine", "on"),
+                        ("runtime", "off"), ("power", "off"), ("engine", "off")]
+        for t in (110.0, 170.0):
+            _tick(env, clock, t)
+            await asyncio.gather(*hass.tasks)
+        assert len(hass.services.calls) == 1  # never sent again
+
+    asyncio.run(go())
+
+
+def test_a_tap_inside_the_bounce_window_of_a_rule_s_command_is_a_person_s_change_not_a_bounce(env):
+    """The rule switched the light on under motion; 0.4 s after the confirmation a tap switches it off: the person's
+    change, not the device switching back (no re-send): the rule waits for new motion as for any switch-off
+    elsewhere."""
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock)
+        await _light_on_confirmed(env, hass, clock, live)
+        await live.user_command("p1", "lamp", "toggle", "u1")  # reads on: off
+        assert hass.services.calls[-1][:2] == ("light", "turn_off")
+        told = _told(live, "light.k")
+        clock[0] = 100.46
+        _boiler_event(env, hass, "light.k", "off", ctx=hass.services.calls[-1][4], old="on")
+        await asyncio.gather(*hass.tasks)
+        assert told == [("runtime", "off"), ("power", "off"), ("engine", "off")]
+        assert [c[1] for c in hass.services.calls] == ["turn_on", "turn_off"]  # not re-sent
+        tr = _ml(live)
+        assert tr["verdict"] is False and tr["last"]["reason"] == RELEASED and tr["motionLight"]["mode"] == "auto"
+
+    asyncio.run(go())
+
+
+def test_a_tap_reads_the_device_as_it_is_while_a_bounce_is_hidden(env):
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock)
+        ctx = await _light_on_confirmed(env, hass, clock, live)
+        clock[0] = 100.07
+        _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="on")  # a bounce: hidden, the on re-sent
+        await asyncio.gather(*hass.tasks)
+        assert live.engine._lookup("light.k")[0] == "on"  # the rules read the commanded state
+        await live.user_command("p1", "lamp", "toggle", "u1")  # the device reads off: on
+        assert hass.services.calls[-1][:2] == ("light", "turn_on")
+
+    asyncio.run(go())
+
+
+def test_a_tap_sets_a_virtual_switch_its_readers_see_it_and_a_refused_change_answers_failed(env):
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _vstart(env, hass, clock=clock)  # the leak is wet; the socket rule waits for Sleep (the gate)
+        assert await _drain(hass) and hass.services.calls == []
+        frames = []
+        live.virtual.subscribe("p1", lambda f: frames.append(f["states"]))
+        seen = _spy_engine(live)
+        await live.user_command("p1", "sleep", "toggle", "u1")
+        assert live.virtual.state("virtual.sleep") == "on" and frames == [{"sleep": "on"}]
+        assert seen == [("virtual.sleep", False)]  # a person's change for the rules
+        assert await _drain(hass)
+        assert _sent(hass) == [("switch", "turn_on", {"entity_id": "switch.sock"})]  # the gate opened
+        assert "virtual.sleep" not in live._expected._records
+        refused = []
+        live.engine.command_refused = lambda *a: refused.append(a)
+        for _ in range(4):  # five changes within 1 s
+            await live.user_command("p1", "sleep", "toggle", "u1")
+        assert await _drain(hass)
+        assert await _refused(env, live, "sleep") == ("failed", "virtual switch loop")
+        assert live.virtual.state("virtual.sleep") == "on" and len(frames) == 5
+        assert refused == [] and "virtual.sleep" not in live._expected._records  # no rule is told, nothing used up
+
+    asyncio.run(go())
+
+
+def test_a_tap_off_of_a_repeat_off_light_is_repeated_and_a_tap_ends_a_pending_repeat(env):
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock, _rules_off(_repeat_plan()), **{"light.k": "on"})
+        await live.user_command("p1", "lamp", "toggle", "u1")  # reads on: off
+        (repeat,) = _repeats(env)
+        hass.states.d["light.k"] = "off"
+        _fire([repeat])
+        await asyncio.gather(*hass.tasks)
+        assert _sent(hass) == [LAMP_OFF] * 2
+        live._call("light", "turn_off", "light.k", on_error=lambda *a: None)  # a rule's off: its repeat is pending
+        await asyncio.gather(*hass.tasks)
+        (pending,) = _repeats(env)
+        await live.user_command("p1", "lamp", "on", "u1")
+        assert not pending["on"] and not _repeats(env)
+        assert [c[1] for c in hass.services.calls] == ["turn_off", "turn_off", "turn_off", "turn_on"]
+
+    asyncio.run(go())
+
+
+def test_device_command_is_open_to_every_user_and_answers_the_error_codes(env):
+    import voluptuous as vol
+
+    async def go():
+        hass = FakeHass()
+        live = await _xstart(env, hass, _ws_plan(), [0.0], **WS_OFF)
+        hass.data["plan_studio"]["live"] = live
+        sent = []
+        conn = types.SimpleNamespace(
+            user=types.SimpleNamespace(is_admin=False, id="u7"),
+            send_result=lambda i, r=None: sent.append(("result", i, r)),
+            send_error=lambda i, code, text: sent.append(("error", i, code)),
+        )
+        cmd = env.cmds["plan_studio/device/command"]
+        await cmd(hass, conn, {"id": 1, "plan_id": "p1", "device_id": "sw", "do": "toggle"})
+        assert sent == [("result", 1, {})] and hass.services.calls[-1][4].user_id == "u7"
+        await cmd(hass, conn, {"id": 2, "plan_id": "p1", "device_id": "leak", "do": "on"})
+        await cmd(hass, conn, {"id": 3, "plan_id": "p1", "device_id": "nope", "do": "on"})
+        hass.services.fail = "boom"
+        await cmd(hass, conn, {"id": 4, "plan_id": "p1", "device_id": "sw", "do": "off"})
+        hass.data["plan_studio"].pop("live")
+        await cmd(hass, conn, {"id": 5, "plan_id": "p1", "device_id": "sw", "do": "off"})
+        assert sent[1:] == [("error", 2, "not_allowed"), ("error", 3, "not_found"), ("error", 4, "failed"),
+                            ("error", 5, "not_loaded")]
+        schema = vol.Schema(env.schemas["plan_studio/device/command"])
+        schema({"type": "plan_studio/device/command", "plan_id": "p1", "device_id": "sw", "do": "toggle"})
+        with pytest.raises(vol.Invalid):
+            schema({"type": "plan_studio/device/command", "plan_id": "p1", "device_id": "sw", "do": "open"})
 
     asyncio.run(go())

@@ -10,6 +10,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN
+from .live import CommandError
 from .power import POSITIONS
 from .repo import RevisionConflict, validate_revision
 from .view import plan_summaries, subscribe_view
@@ -45,6 +46,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_readings_get)
     websocket_api.async_register_command(hass, ws_view_plans)
     websocket_api.async_register_command(hass, ws_view_subscribe)
+    websocket_api.async_register_command(hass, ws_device_command)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "plan_studio/info"})
@@ -286,3 +288,28 @@ def ws_view_subscribe(hass, connection, msg):
 
     connection.send_result(msg["id"])
     connection.subscriptions[msg["id"]] = subscribe_view(_store(hass), msg.get("plan_id"), forward)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "plan_studio/device/command",
+        vol.Required("plan_id"): str,
+        vol.Required("device_id"): str,
+        vol.Required("do"): vol.In(("on", "off", "toggle")),
+    }
+)
+@websocket_api.async_response
+async def ws_device_command(hass, connection, msg):
+    """Switch a device of a saved plan as a person's hand on its switch would (a dashboard card's tap): {} once the call
+    is done, or an error with the code of LiveRuntime.user_command's CommandError (not_loaded without a live runtime).
+    Open to every user."""
+    live = _live(hass)
+    if live is None:
+        connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
+        return
+    try:
+        await live.user_command(msg["plan_id"], msg["device_id"], msg["do"], connection.user.id)
+    except CommandError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    connection.send_result(msg["id"], {})
