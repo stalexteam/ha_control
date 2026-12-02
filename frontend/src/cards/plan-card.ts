@@ -1,6 +1,11 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
-import type { HassLike } from '../api';
-import type { Level, Pt } from '../model/types';
+import { deviceCommand, type HassLike } from '../api';
+import type { BindingRole, Device, Id, Level, Pt } from '../model/types';
+import { activeRoleSpecs } from '../model/bindings';
+import { isBlocker } from '../model/rules';
+import { deviceAt } from '../geometry/devices';
+import { screenToMm } from '../panel/viewport';
+import { messageOf } from '../errors';
 import { renderLevel } from '../render/plan-svg';
 import { paletteFor } from '../render/theme';
 import { bubbleStyles } from '../render/bubble-styles';
@@ -28,6 +33,41 @@ const MARGIN_MM = 500;
 const DEFAULT_WIDTH_PX = 400;
 /** Home Assistant's card size unit (px). */
 const SIZE_UNIT_PX = 50;
+/** A tap: the pointer goes up on the pressed device within TAP_PX of the press and before LONG_PRESS_MS. */
+const TAP_PX = 10;
+/** A press held this long without moving more than TAP_PX opens the entity dialog (once, at this mark). */
+const LONG_PRESS_MS = 500;
+/** Hit tolerance around a device (screen px). */
+const HIT_PX = 12;
+/** How long a failed command's line shows. */
+const FAILURE_MS = 5000;
+/** Worded reasons of the server's command error codes; any other code shows the server's message. */
+const REASON_KEYS = new Map([
+  ['not_allowed', 'card.error.not_allowed'], ['unavailable', 'card.error.unavailable'], ['not_ready', 'card.error.not_ready'],
+]);
+
+/**
+ * The Home Assistant entity the device's dialog shows: its first bound entity in the order control, state, then the
+ * kind's other roles in their defined order (a smart button's trigger entities are its roles). None for a virtual
+ * switch (its `virtual.<id>` is not a Home Assistant entity).
+ */
+export function firstEntity(d: Device): string | null {
+  if (d.props.kind === 'virtual_switch') return null;
+  const b = d.bindings ?? {};
+  const roles: BindingRole[] = ['control', 'state', ...activeRoleSpecs(d).map(s => s.role)];
+  for (const role of roles) {
+    const id = b[role];
+    if (typeof id === 'string' && id) return id;
+  }
+  return null;
+}
+
+/**
+ * One primary press on a device: `pending` until it ends; `over` once it ended, moved away or was cancelled; `opened`
+ * once a long press or the context menu opened the dialog (the pointer up and the browser's own long-press menu of the
+ * same gesture then do nothing more). Kept until the next pointer down.
+ */
+interface Press { id: Id; pointerId: number; x: number; y: number; at: number; state: 'pending' | 'over' | 'opened'; timer: ReturnType<typeof setTimeout> | null }
 
 /** A view box in plan millimetres. */
 export interface Box { x: number; y: number; w: number; h: number }
@@ -64,16 +104,26 @@ const isEmpty = (level: Level): boolean => level.nodes.length === 0 && level.dev
  * - Render economy: a new `hass` re-renders only when the state object of an entity the shown level binds, the dark
  *   mode or the connection changed (a new connection also moves the feeds to it).
  * - The SVG fills the card width, its height follows the view box; px per mm follows the measured width.
+ * - Interaction (no pan or zoom: the page scrolls over the card): a tap on a switchable device (`isBlocker`) toggles it
+ *   through Plan Studio (a person's switch); a tap on any other device, a long press or the context menu opens the Home
+ *   Assistant entity dialog of its first bound entity. A failed command shows `<name>: <reason>` for 5 s.
  */
 export class PlanStudioPlanCard extends LitElement {
   static styles = [bubbleStyles, css`
     :host { display: block; }
     ha-card { overflow: hidden; }
-    svg.plan { display: block; width: 100%; height: auto; user-select: none; }
+    svg.plan {
+      display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+      touch-action: manipulation;
+    }
+    svg.plan.tappable { cursor: pointer; }
     .msg { padding: 16px; color: var(--secondary-text-color); }
     .line { padding: 4px 16px 8px; font-size: 12px; color: var(--secondary-text-color); }
     .line.error { color: var(--error-color, #db4437); }
   `];
+
+  /** The visual editor Home Assistant shows for the card. */
+  static getConfigElement(): HTMLElement { return document.createElement('plan-studio-plan-card-editor'); }
 
   private config: PlanCardConfig = {};
   private current?: HassLike;
@@ -86,6 +136,14 @@ export class PlanStudioPlanCard extends LitElement {
   private trackedLevel: Level | null = null;
   /** The entity ids the shown level binds (cached per level object). */
   private bound: { level: Level; ids: string[] } | null = null;
+  /** The latest primary press on a device (see Press). */
+  private press: Press | null = null;
+  /** Devices whose command is on its way: another tap on them is ignored. */
+  private readonly inFlight = new Set<Id>();
+  /** The line of the latest failed command, until its timer clears it. */
+  private failure: { text: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** A mouse is over a switchable device (pointer cursor). */
+  private hover = false;
 
   readonly viewFeed = new ViewFeed(this, () => this.current?.connection);
   readonly containerFeed = new ContainerFeed(this, () => this.current?.connection);
@@ -149,6 +207,10 @@ export class PlanStudioPlanCard extends LitElement {
     this.stopTicker();
     this.resizeObs?.disconnect();
     this.resizeObs = null;
+    this.endPress();
+    if (this.failure) clearTimeout(this.failure.timer);
+    this.failure = null;
+    this.hover = false;
   }
 
   protected willUpdate(): void {
@@ -255,7 +317,148 @@ export class PlanStudioPlanCard extends LitElement {
   }
 
   protected render(): TemplateResult {
-    return html`<ha-card .header=${this.header}>${this.renderBody()}${this.renderLines()}</ha-card>`;
+    return html`<ha-card .header=${this.header}>${this.renderBody()}${this.renderStatus()}${this.renderLines()}</ha-card>`;
+  }
+
+  /** The live region of the failed command line; always there, so a screen reader announces what appears in it. */
+  private renderStatus(): TemplateResult {
+    return html`<div role="status">${this.failure ? html`<div class="line error">${this.failure.text}</div>` : nothing}</div>`;
+  }
+
+  /** Screen px per plan mm at the card width (400 px until measured). */
+  private scaleOf(box: Box): number {
+    return (this.cardWidth || DEFAULT_WIDTH_PX) / box.w;
+  }
+
+  /** The device under a pointer on the plan's SVG (the view box maps the client position to plan mm), or null. */
+  private deviceUnder(svg: SVGSVGElement, e: { clientX: number; clientY: number }): Device | null {
+    const level = this.level;
+    const box = level ? cardViewBox(level) : null;
+    if (!level || !box) return null;
+    const scale = this.scaleOf(box);
+    const id = deviceAt(level, screenToMm(svg, { x: box.x, y: box.y, scale }, e), HIT_PX / scale);
+    return id === null ? null : level.devices.find(d => d.id === id) ?? null;
+  }
+
+  /** Ends the latest press: its long-press timer stops and it is forgotten. */
+  private endPress(): void {
+    if (this.press?.timer) clearTimeout(this.press.timer);
+    this.press = null;
+  }
+
+  /** Stops a pending press of this pointer: no tap and no long press any more. */
+  private abandon(pointerId: number): void {
+    const p = this.press;
+    if (p?.state !== 'pending' || p.pointerId !== pointerId) return;
+    if (p.timer) clearTimeout(p.timer);
+    p.timer = null;
+    p.state = 'over';
+  }
+
+  /** Any new pointer ends the previous gesture (a second finger makes no tap); a primary press on a device starts one. */
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    this.endPress();
+    if (!e.isPrimary || e.button !== 0) return;
+    const d = this.deviceUnder(e.currentTarget as SVGSVGElement, e);
+    if (!d) return;
+    const press: Press = { id: d.id, pointerId: e.pointerId, x: e.clientX, y: e.clientY, at: Date.now(), state: 'pending', timer: null };
+    press.timer = setTimeout(() => {
+      press.timer = null;
+      if (this.press !== press || press.state !== 'pending') return;
+      press.state = 'opened';
+      this.openDialog(d);
+    }, LONG_PRESS_MS);
+    this.press = press;
+  };
+
+  /** Never prevented (the page scrolls); a press that moved more than TAP_PX is over. A mouse sets the pointer cursor. */
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    const p = this.press;
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > TAP_PX) this.abandon(e.pointerId);
+    const d = e.pointerType === 'mouse' ? this.deviceUnder(e.currentTarget as SVGSVGElement, e) : null;
+    this.setHover(!!d && isBlocker(d));
+  };
+
+  private readonly onPointerUp = (e: PointerEvent): void => {
+    const p = this.press;
+    if (p?.state !== 'pending' || p.pointerId !== e.pointerId) return;
+    this.abandon(e.pointerId);
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > TAP_PX || Date.now() - p.at >= LONG_PRESS_MS) return;
+    const d = this.deviceUnder(e.currentTarget as SVGSVGElement, e);
+    if (d?.id === p.id) this.tap(d);
+  };
+
+  /** The browser took the gesture (a scroll), or the pointer left the plan: no tap, no long press. */
+  private readonly onPointerCancel = (e: PointerEvent): void => {
+    this.abandon(e.pointerId);
+  };
+
+  private readonly onPointerLeave = (e: PointerEvent): void => {
+    this.abandon(e.pointerId);
+    this.setHover(false);
+  };
+
+  /** On a device: the entity dialog instead of the browser menu (once per gesture with a long press); elsewhere the browser's. */
+  private readonly onContextMenu = (e: MouseEvent): void => {
+    const d = this.deviceUnder(e.currentTarget as SVGSVGElement, e);
+    if (!d) return;
+    e.preventDefault();
+    const p = this.press;
+    if (p?.state === 'opened' && p.id === d.id) return;
+    if (p?.state === 'pending') {
+      if (p.timer) clearTimeout(p.timer);
+      p.timer = null;
+      p.state = 'opened';
+    }
+    this.openDialog(d);
+  };
+
+  private setHover(on: boolean): void {
+    if (on === this.hover) return;
+    this.hover = on;
+    this.requestUpdate();
+  }
+
+  /** A switchable device is toggled; any other opens its entity dialog. */
+  private tap(d: Device): void {
+    if (isBlocker(d)) this.toggle(d);
+    else this.openDialog(d);
+  }
+
+  /** Home Assistant's entity dialog of the device's first bound entity; nothing without one. */
+  private openDialog(d: Device): void {
+    const entityId = firstEntity(d);
+    if (entityId) this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
+  }
+
+  /** Switches the device through Plan Studio as a person would; one command per device at a time. */
+  private toggle(d: Device): void {
+    const conn = this.current?.connection;
+    const planId = this.viewFeed.plan?.id;
+    if (!conn || !planId || this.inFlight.has(d.id)) return;
+    this.inFlight.add(d.id);
+    void deviceCommand(conn, planId, d.id, 'toggle')
+      .catch(err => this.showFailure(d.name, err))
+      .finally(() => this.inFlight.delete(d.id));
+  }
+
+  /** `<name>: <reason>` for FAILURE_MS; a newer failure replaces it and gets its own time. */
+  private showFailure(name: string, err: unknown): void {
+    const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+    const key = typeof code === 'string' ? REASON_KEYS.get(code) : undefined;
+    const reason = key ? t(key) : messageOf(err);
+    const text = t('card.error.line').replace(/\{(name|reason)\}/g, (_, k: string) => (k === 'name' ? name : reason));
+    if (this.failure) clearTimeout(this.failure.timer);
+    const failure = {
+      text,
+      timer: setTimeout(() => {
+        if (this.failure !== failure) return;
+        this.failure = null;
+        this.requestUpdate();
+      }, FAILURE_MS),
+    };
+    this.failure = failure;
+    this.requestUpdate();
   }
 
   private renderBody(): TemplateResult {
@@ -271,11 +474,14 @@ export class PlanStudioPlanCard extends LitElement {
 
   private renderPlan(plan: ViewPlan, level: Level, box: Box): TemplateResult {
     const pal = paletteFor(!!this.current?.themes?.darkMode);
-    const scale = (this.cardWidth || DEFAULT_WIDTH_PX) / box.w;
+    const scale = this.scaleOf(box);
     const states = this.liveStates;
     const now = Date.now();
-    return html`<svg class="plan" xmlns="http://www.w3.org/2000/svg" viewBox=${`${box.x} ${box.y} ${box.w} ${box.h}`}
-      preserveAspectRatio="xMidYMid meet" style=${`background:${pal.background};aspect-ratio:${box.w} / ${box.h}`}>
+    return html`<svg class=${this.hover ? 'plan tappable' : 'plan'} xmlns="http://www.w3.org/2000/svg"
+      viewBox=${`${box.x} ${box.y} ${box.w} ${box.h}`}
+      preserveAspectRatio="xMidYMid meet" style=${`background:${pal.background};aspect-ratio:${box.w} / ${box.h}`}
+      @pointerdown=${this.onPointerDown} @pointermove=${this.onPointerMove} @pointerup=${this.onPointerUp}
+      @pointercancel=${this.onPointerCancel} @pointerleave=${this.onPointerLeave} @contextmenu=${this.onContextMenu}>
       ${renderLevel(level, {
         palette: pal, selection: null, preview: {}, scale, mode: 'binding', showCones: this.config.cones !== false,
         containerState: d => this.containerFeed.stateOf(d),

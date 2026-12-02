@@ -1,0 +1,73 @@
+/**
+ * The dashboard card page of the dev harness (`?card=plan`): the Plan card in a dashboard column (480 px) on Home
+ * Assistant's default dashboard colours, fed by the mock connection (the scene's plan as a view frame, its live states,
+ * containers and rules). `title=<text>` sets the card title; `editor=1` shows the card editor below it (its changes
+ * apply to the card). Entity dialogs are logged to the console.
+ */
+import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
+import '../src/cards/index';
+import type { HassLike } from '../src/api';
+
+/** Home Assistant's default theme variables the card and the editor read. */
+const THEME: Record<'light' | 'dark', Record<string, string>> = {
+  light: {
+    '--primary-background-color': '#fafafa', '--card-background-color': '#ffffff', '--primary-text-color': '#212121',
+    '--secondary-text-color': '#727272', '--divider-color': 'rgba(0, 0, 0, 0.12)', '--error-color': '#db4437',
+  },
+  dark: {
+    '--primary-background-color': '#111111', '--card-background-color': '#1c1c1c', '--primary-text-color': '#e1e1e1',
+    '--secondary-text-color': '#9b9b9b', '--divider-color': 'rgba(225, 225, 225, 0.12)', '--error-color': '#db4437',
+  },
+};
+
+/** A stand-in for Home Assistant's `ha-card` (not loaded outside Home Assistant): its background, border, radius and header. */
+class HaCardStandIn extends LitElement {
+  static properties = { header: {} };
+  declare header: string | undefined;
+  static styles = css`
+    :host {
+      display: block; position: relative; overflow: hidden; border-radius: 12px; border: 1px solid var(--divider-color);
+      background: var(--card-background-color); color: var(--primary-text-color);
+    }
+    .card-header { margin: 0; padding: 12px 16px 16px; font-size: 24px; font-weight: normal; line-height: 48px; }
+  `;
+
+  protected render(): TemplateResult {
+    return html`${this.header ? html`<h1 class="card-header">${this.header}</h1>` : nothing}<slot></slot>`;
+  }
+}
+
+export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearchParams): void {
+  if (!customElements.get('ha-card')) customElements.define('ha-card', HaCardStandIn);
+  const body = document.body;
+  for (const [k, v] of Object.entries(THEME[dark ? 'dark' : 'light'])) body.style.setProperty(k, v);
+  body.style.background = 'var(--primary-background-color)';
+  body.style.display = 'flow-root'; // the column's margin stays inside the body (no band of the page colour above it)
+  const column = document.createElement('div');
+  column.style.cssText = 'width: 480px; margin: 16px; display: flex; flex-direction: column; gap: 16px; '
+    + 'font: 14px Roboto, system-ui, sans-serif; color: var(--primary-text-color);';
+  body.appendChild(column);
+
+  const title = params.get('title');
+  const config = { type: 'custom:plan-studio-plan-card', ...(title ? { title } : {}) };
+  const card = document.createElement('plan-studio-plan-card');
+  card.setConfig(config);
+  card.hass = hass;
+  column.appendChild(card);
+  document.addEventListener('hass-more-info', e => console.info('hass-more-info', (e as CustomEvent<{ entityId: string }>).detail.entityId));
+
+  if (params.get('editor') === '1') {
+    const frame = document.createElement('ha-card');
+    frame.style.padding = '16px';
+    const editor = document.createElement('plan-studio-plan-card-editor');
+    editor.setConfig(config);
+    editor.hass = hass;
+    editor.addEventListener('config-changed', e => {
+      const next = (e as CustomEvent<{ config: Record<string, unknown> }>).detail.config;
+      card.setConfig(next);
+      editor.setConfig(next);
+    });
+    frame.appendChild(editor);
+    column.appendChild(frame);
+  }
+}

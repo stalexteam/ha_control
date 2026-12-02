@@ -3,6 +3,8 @@ import type { ContainerState } from '../src/live/container-feed';
 import type { Plan } from '../src/model/types';
 import type { PowerFrame } from '../src/model/power';
 import type { RuleTrace } from '../src/live/rules-feed';
+import type { ViewPlan } from '../src/live/view-feed';
+import type { ModeRule } from '../src/live/rule-mode';
 import { DEMO_REGISTRY, DEMO_SERVICES, DEMO_STATES } from './demo-ha';
 
 /** localStorage key holding { plans: { [id]: Plan } } — same shape as the HA Store data. */
@@ -26,6 +28,24 @@ function write(storage: Storage, data: Stored): void {
 
 const fail = (code: string, message: string) => Promise.reject({ code, message });
 
+/** The version this harness bundle was built with (Vite `define` of scripts/shot.mjs and vitest); '' without it. */
+declare const __PLAN_STUDIO_VERSION__: string | undefined;
+const BUNDLE_VERSION = typeof __PLAN_STUDIO_VERSION__ === 'string' ? __PLAN_STUDIO_VERSION__ : '';
+
+/** The server's `view.plan_view` of a stored plan: devices on the plan only; of the rules only what the mode bubbles read. */
+function cardView(plan: Plan): ViewPlan {
+  const rules: ModeRule[] = [];
+  for (const r of plan.rules ?? []) {
+    const off = r.enabled === false ? { enabled: false as const } : {};
+    if (r.motionLight) rules.push({ id: r.id, ...off, motionLight: { light: r.motionLight.light, sensors: r.motionLight.sensors } });
+    else if (r.boiler) rules.push({ id: r.id, ...off, boiler: { device: r.boiler.device } });
+  }
+  return structuredClone({
+    id: plan.id, name: plan.name, revision: plan.revision, rules,
+    levels: plan.levels.map(l => ({ ...l, devices: (l.devices ?? []).filter(d => d.placement.mode !== 'none') })),
+  });
+}
+
 /** Every input container of a stored plan as error, not configured (the mock has no runtime). */
 function notConfiguredStates(plan: Plan | undefined): Record<string, ContainerState> {
   const out: Record<string, ContainerState> = {};
@@ -47,6 +67,9 @@ function notConfiguredStates(plan: Plan | undefined): Record<string, ContainerSt
  * not configured. `plan_studio/rules/subscribe` answers once with a full snapshot of `rulesFrame` (none by default).
  * `plan_studio/virtual/subscribe` answers once with `virtualStates`. `plan_studio/power/subscribe` answers once with `powerFrame` (an empty frame by default), and
  * `plan_studio/power/set_position` resolves `{}`; `plan_studio/info` answers `serverVersion` and `plan_studio/readings/get` answers `readings` (unknown command without them). Other subscriptions are unknown.
+ * Dashboard cards: `plan_studio/view/subscribe` answers once with the card view of the given (or the first) stored plan, null
+ * when there is none, and the version `serverVersion` or else the bundle's own; `plan_studio/view/plans` lists the stored
+ * plans; `plan_studio/device/command` resolves `{}` (no state changes).
  * With `demo` it also has live states and answers the entity, device and area registry commands with a small
  * sample (dev harness); without it those commands are unknown, so tests bring their own HA data.
  */
@@ -101,6 +124,10 @@ export function createMockHass(
           }
           case 'plan_studio/power/set_position':
             return Promise.resolve({} as T);
+          case 'plan_studio/view/plans':
+            return Promise.resolve({ plans: Object.values(data.plans).map(p => ({ id: p.id, name: p.name })) } as T);
+          case 'plan_studio/device/command':
+            return Promise.resolve({} as T);
           case 'plan_studio/info':
             return opts.serverVersion ? Promise.resolve({ version: opts.serverVersion } as T) : fail('unknown_command', 'Unknown command plan_studio/info');
           case 'plan_studio/readings/get':
@@ -127,6 +154,10 @@ export function createMockHass(
           first = { full: true, rules: structuredClone(opts.rulesFrame ?? {}) };
         } else if (msg.type === 'plan_studio/virtual/subscribe') {
           first = { states: structuredClone(opts.virtualStates ?? {}) };
+        } else if (msg.type === 'plan_studio/view/subscribe') {
+          const plans = Object.values(read(storage).plans);
+          const plan = typeof msg.plan_id === 'string' ? plans.find(p => p.id === msg.plan_id) : plans[0];
+          first = { plan: plan ? cardView(plan) : null, version: opts.serverVersion ?? BUNDLE_VERSION };
         } else {
           return fail('unknown_command', `Unknown command ${String(msg.type)}`);
         }

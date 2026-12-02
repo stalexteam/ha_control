@@ -10,6 +10,7 @@ describe('cards entry', () => {
     (window as unknown as { customCards: CardEntry[] }).customCards = [other];
     await import('../../src/cards/index');
     expect(customElements.get('plan-studio-plan-card')).toBeDefined();
+    expect(customElements.get('plan-studio-plan-card-editor')).toBeDefined();
     const ours = () => entries().filter(e => e.type === 'plan-studio-plan-card');
     expect(ours()).toEqual([{ type: 'plan-studio-plan-card', name: 'Plan Studio: plan', description: expect.any(String), preview: false }]);
     expect(ours()[0].description.length).toBeGreaterThan(10);

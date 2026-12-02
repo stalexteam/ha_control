@@ -43,7 +43,23 @@
     const step = params.get('step'), select = params.get('select');
     const selection = select ? { kind: select.slice(0, select.indexOf(':')), id: select.slice(select.indexOf(':') + 1) } : null;
 
-    if (params.get('render') === 'power') {
+    const mockOptions = {
+      darkMode: dark, demo: true, serverVersion: params.get('update') ?? undefined,
+      // report statistics for the hover hint: a sample period and last report per asked entity
+      readings: (ids, now) => Object.fromEntries(ids.map((id, i) => [id, i % 3 === 2 ? { last: null, period: null, count: 0 }
+        : { last: now - 1000 - 1500 * i, period: 5000 * (i + 1), count: 12 }])),
+      ...(scene ? {
+        storage: memoryStorage({ [STORAGE_KEY]: JSON.stringify({ plans }) }), powerFrame: scene.powerFrame, rulesFrame: scene.rulesFrame, virtualStates: scene.virtualStates,
+        states: scene.states,
+      } : {}),
+    };
+
+    if (params.get('card') === 'plan') {
+      // card=plan: the Plan dashboard card (with scene=, dark=; title=, editor=1, update=<version>), no panel.
+      panel.remove();
+      const { mountCardHarness } = await import('./card-harness.ts');
+      mountCardHarness(createMockHass(mockOptions), dark, params);
+    } else if (params.get('render') === 'power') {
       // render=power: the scene's schematic and frame drawn by renderPower full-screen (no panel), at 100 % or
       // zoom=<screen px per unit>; a schematic larger than the window is fitted. The plan goes through the same
       // migrateDevices and normalizePower as in the panel, so both show the same schematic.
@@ -65,16 +81,7 @@
           palette: paletteFor(dark), selection, preview: {}, scale, frame: scene?.powerFrame ?? null, geo,
         })}</svg>`, host);
     } else {
-      panel.hass = createMockHass({
-        darkMode: dark, demo: true, serverVersion: params.get('update') ?? undefined,
-        // report statistics for the hover hint: a sample period and last report per asked entity
-        readings: (ids, now) => Object.fromEntries(ids.map((id, i) => [id, i % 3 === 2 ? { last: null, period: null, count: 0 }
-          : { last: now - 1000 - 1500 * i, period: 5000 * (i + 1), count: 12 }])),
-        ...(scene ? {
-          storage: memoryStorage({ [STORAGE_KEY]: JSON.stringify({ plans }) }), powerFrame: scene.powerFrame, rulesFrame: scene.rulesFrame, virtualStates: scene.virtualStates,
-          states: scene.states,
-        } : {}),
-      });
+      panel.hass = createMockHass(mockOptions);
     }
 
     // step=<EditorMode>, tool=<ToolId> (zone=polygon: the Zone tool's method) and select=<kind>:<id>: applied once
@@ -94,7 +101,7 @@
         panel.openRuleDialog(ruleNew ?? 'condition', ruleId ?? undefined);
       }, 50);
     }
-    if (params.get('render') !== 'power' && (step || select || tool || del || delWall)) {
+    if (params.get('render') !== 'power' && params.get('card') === null && (step || select || tool || del || delWall)) {
       const timer = setInterval(() => {
         if (!panel.plan) return;
         clearInterval(timer);
