@@ -101,6 +101,17 @@ export async function deviceCommand(conn: HassLike['connection'], planId: Id, de
   });
 }
 
+/**
+ * A screen press of a rule's mode button (every user may press): `auto` = the button's Auto action, `manual` = manual
+ * keeping the device as it is. Rejects with Home Assistant's error object `{ code, message }` (not_loaded, not_found,
+ * not_allowed, not_ready, unavailable, unauthorized).
+ */
+export async function rulePress(conn: HassLike['connection'], planId: Id, ruleId: Id, action: 'auto' | 'manual'): Promise<void> {
+  await conn.sendMessagePromise<Record<string, never>>({
+    type: 'plan_studio/rule/press', plan_id: planId, rule_id: ruleId, do: action,
+  });
+}
+
 /** Deletes a stored plan (admin only on the server). */
 export async function deletePlan(hass: HassLike, id: Id): Promise<void> {
   await hass.connection.sendMessagePromise<Record<string, never>>({

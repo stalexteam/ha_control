@@ -3,8 +3,7 @@ import type { ContainerState } from '../src/live/container-feed';
 import type { Plan } from '../src/model/types';
 import type { PowerFrame } from '../src/model/power';
 import type { RuleTrace } from '../src/live/rules-feed';
-import type { ViewPlan } from '../src/live/view-feed';
-import type { ModeRule } from '../src/live/rule-mode';
+import type { ViewDevice, ViewPlan, ViewRule } from '../src/live/view-feed';
 import { DEMO_REGISTRY, DEMO_SERVICES, DEMO_STATES } from './demo-ha';
 
 /** localStorage key holding { plans: { [id]: Plan } } — same shape as the HA Store data. */
@@ -32,16 +31,32 @@ const fail = (code: string, message: string) => Promise.reject({ code, message }
 declare const __PLAN_STUDIO_VERSION__: string | undefined;
 const BUNDLE_VERSION = typeof __PLAN_STUDIO_VERSION__ === 'string' ? __PLAN_STUDIO_VERSION__ : '';
 
-/** The server's `view.plan_view` of a stored plan: devices on the plan only; of the rules only what the mode bubbles read. */
+/**
+ * The server's `view.plan_view` of a stored plan: devices on the plan only; the rules with a mode (name, the mode part,
+ * `button` when a button can leave auto, the controlled device looked up among all devices with its control entity) and
+ * every virtual switch.
+ */
 function cardView(plan: Plan): ViewPlan {
-  const rules: ModeRule[] = [];
+  const every = plan.levels.flatMap(l => l.devices ?? []);
+  const device = (id: string): ViewDevice | null => {
+    const d = every.find(x => x.id === id);
+    const control = d?.bindings?.control;
+    return d ? { id: d.id, name: d.name, entity: typeof control === 'string' && control ? control : null } : null;
+  };
+  const rules: ViewRule[] = [];
   for (const r of plan.rules ?? []) {
     const off = r.enabled === false ? { enabled: false as const } : {};
-    if (r.motionLight) rules.push({ id: r.id, ...off, motionLight: { light: r.motionLight.light, sensors: r.motionLight.sensors } });
-    else if (r.boiler) rules.push({ id: r.id, ...off, boiler: { device: r.boiler.device } });
+    if (r.motionLight) {
+      rules.push({ id: r.id, name: r.name, ...off, ...(r.motionLight.buttons.length ? { button: true as const } : {}),
+        device: device(r.motionLight.light), motionLight: { light: r.motionLight.light, sensors: r.motionLight.sensors } });
+    } else if (r.boiler) {
+      rules.push({ id: r.id, name: r.name, ...off, ...(r.boiler.button ? { button: true as const } : {}),
+        device: device(r.boiler.device), boiler: { device: r.boiler.device } });
+    }
   }
   return structuredClone({
     id: plan.id, name: plan.name, revision: plan.revision, rules,
+    switches: every.filter(d => d.props.kind === 'virtual_switch').map(d => ({ id: d.id, name: d.name })),
     levels: plan.levels.map(l => ({ ...l, devices: (l.devices ?? []).filter(d => d.placement.mode !== 'none') })),
   });
 }
@@ -69,7 +84,7 @@ function notConfiguredStates(plan: Plan | undefined): Record<string, ContainerSt
  * `plan_studio/power/set_position` resolves `{}`; `plan_studio/info` answers `serverVersion` and `plan_studio/readings/get` answers `readings` (unknown command without them). Other subscriptions are unknown.
  * Dashboard cards: `plan_studio/view/subscribe` answers once with the card view of the given (or the first) stored plan, null
  * when there is none, and the version `serverVersion` or else the bundle's own; `plan_studio/view/plans` lists the stored
- * plans; `plan_studio/device/command` resolves `{}` (no state changes).
+ * plans; `plan_studio/device/command` and `plan_studio/rule/press` resolve `{}` (no state changes).
  * With `demo` it also has live states and answers the entity, device and area registry commands with a small
  * sample (dev harness); without it those commands are unknown, so tests bring their own HA data.
  */
@@ -127,6 +142,7 @@ export function createMockHass(
           case 'plan_studio/view/plans':
             return Promise.resolve({ plans: Object.values(data.plans).map(p => ({ id: p.id, name: p.name })) } as T);
           case 'plan_studio/device/command':
+          case 'plan_studio/rule/press':
             return Promise.resolve({} as T);
           case 'plan_studio/info':
             return opts.serverVersion ? Promise.resolve({ version: opts.serverVersion } as T) : fail('unknown_command', 'Unknown command plan_studio/info');

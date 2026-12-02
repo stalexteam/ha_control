@@ -20,10 +20,22 @@ describe('cards entry', () => {
     vi.resetModules();
     await expect(import('../../src/cards/index')).resolves.toBeDefined();
     expect(ours()).toHaveLength(1);
-    expect(entries()).toHaveLength(2);
+    expect(entries()).toHaveLength(3); // other, the Plan card, the Modes and switches card
 
     // the cards bundle does not bring the editor's elements
     expect(customElements.get('plan-studio-panel')).toBeUndefined();
     expect(customElements.get('ps-entity-combo')).toBeUndefined();
+  });
+
+  it('defines the Modes and switches card and its editor and lists it once as "Plan Studio: modes and switches"', async () => {
+    await import('../../src/cards/index');
+    expect(customElements.get('plan-studio-modes-card')).toBeDefined();
+    expect(customElements.get('plan-studio-modes-card-editor')).toBeDefined();
+    const ours = entries().filter(e => e.type === 'plan-studio-modes-card');
+    expect(ours).toEqual([{ type: 'plan-studio-modes-card', name: 'Plan Studio: modes and switches', description: expect.any(String), preview: false }]);
+    expect(ours[0].description.length).toBeGreaterThan(10);
+    vi.resetModules();
+    await import('../../src/cards/index');
+    expect(entries().filter(e => e.type === 'plan-studio-modes-card')).toHaveLength(1);
   });
 });

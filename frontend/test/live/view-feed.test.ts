@@ -41,7 +41,7 @@ function fakeConnection(reject?: unknown) {
 const host = () => ({ requestUpdate: vi.fn() });
 const SUB = { type: 'plan_studio/view/subscribe' };
 const NOT_READY = { code: 'unknown_command', message: 'Not ready' };
-const view = (id: string, revision = 1): ViewPlan => ({ id, name: id, revision, levels: [rectRoomLevel(4000, 3000, 200)], rules: [] });
+const view = (id: string, revision = 1): ViewPlan => ({ id, name: id, revision, levels: [rectRoomLevel(4000, 3000, 200)], rules: [], switches: [] });
 
 describe('ViewFeed', () => {
   afterEach(() => { vi.useRealTimers(); });

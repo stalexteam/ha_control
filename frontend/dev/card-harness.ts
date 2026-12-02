@@ -1,8 +1,8 @@
 /**
- * The dashboard card page of the dev harness (`?card=plan`): the Plan card in a dashboard column (480 px) on Home
- * Assistant's default dashboard colours, fed by the mock connection (the scene's plan as a view frame, its live states,
- * containers and rules). `title=<text>` sets the card title; `editor=1` shows the card editor below it (its changes
- * apply to the card). Entity dialogs are logged to the console.
+ * The dashboard card page of the dev harness: `?card=plan` the Plan card, `?card=modes` the Modes and switches card, in a
+ * dashboard column (480 px) on Home Assistant's default dashboard colours, fed by the mock connection (the scene's plan
+ * as a view frame, its live states, containers, rules and virtual switches). `title=<text>` sets the card title;
+ * `editor=1` shows the card editor below it (its changes apply to the card). Entity dialogs are logged to the console.
  */
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import '../src/cards/index';
@@ -13,10 +13,12 @@ const THEME: Record<'light' | 'dark', Record<string, string>> = {
   light: {
     '--primary-background-color': '#fafafa', '--card-background-color': '#ffffff', '--primary-text-color': '#212121',
     '--secondary-text-color': '#727272', '--divider-color': 'rgba(0, 0, 0, 0.12)', '--error-color': '#db4437',
+    '--primary-color': '#03a9f4', '--text-primary-color': '#ffffff',
   },
   dark: {
     '--primary-background-color': '#111111', '--card-background-color': '#1c1c1c', '--primary-text-color': '#e1e1e1',
     '--secondary-text-color': '#9b9b9b', '--divider-color': 'rgba(225, 225, 225, 0.12)', '--error-color': '#db4437',
+    '--primary-color': '#03a9f4', '--text-primary-color': '#ffffff',
   },
 };
 
@@ -49,8 +51,9 @@ export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearc
   body.appendChild(column);
 
   const title = params.get('title');
-  const config = { type: 'custom:plan-studio-plan-card', ...(title ? { title } : {}) };
-  const card = document.createElement('plan-studio-plan-card');
+  const tag = params.get('card') === 'modes' ? 'plan-studio-modes-card' : 'plan-studio-plan-card';
+  const config = { type: `custom:${tag}`, ...(title ? { title } : {}) };
+  const card = document.createElement(tag);
   card.setConfig(config);
   card.hass = hass;
   column.appendChild(card);
@@ -59,7 +62,7 @@ export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearc
   if (params.get('editor') === '1') {
     const frame = document.createElement('ha-card');
     frame.style.padding = '16px';
-    const editor = document.createElement('plan-studio-plan-card-editor');
+    const editor = document.createElement(`${tag}-editor` as const);
     editor.setConfig(config);
     editor.hass = hass;
     editor.addEventListener('config-changed', e => {

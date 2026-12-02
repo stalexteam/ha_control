@@ -1,4 +1,4 @@
-import type { Device, DeviceProps, Plan, Rule, Zone } from '../src/model/types';
+import type { Device, DeviceProps, Id, Plan, Rule, Zone } from '../src/model/types';
 import type { BeurerTrace, MotionLightTrace, OutsideTrace, RuleTrace } from '../src/live/rules-feed';
 import { fitWallMount } from '../src/geometry/devices';
 import type { PowerFrame, PowerSchema } from '../src/model/power';
@@ -681,6 +681,52 @@ const MOTION_LIGHT_WAITING = motionLightTrace(
 );
 
 /**
+ * Scene `modes` (the default of `card=modes`): the motion light room with every row kind of the Modes and switches card.
+ * Light motion control Kitchen (auto, the light on), Hall (manual, the sconce off), WC (no button = always auto; the light
+ * unavailable, the rule in error), Balcony (disabled); Cost effective boiler (button, auto heating; the boiler is not on
+ * the plan); the virtual switches Sleep (on the plan, on) and Guests (not on the plan, off).
+ */
+function modesPlan(): Plan {
+  const p = motionLightPlan();
+  const level = p.levels[0];
+  const light = (id: string, name: string, entity: string, x: number, y: number): Device => ({
+    id, name, invalid: false, bindings: { control: entity }, placement: { mode: 'free', x, y, rotation: 0 },
+    props: { kind: 'ceiling_light', shape: 'round', diameter: 300, length: 600, width: 100, poolRadius: null },
+  });
+  level.devices.push(
+    light('d-sconce', 'Hall sconce', 'light.hall_sconce', 1000, 1500),
+    light('d-wc-light', 'WC light', 'light.wc', 600, 2000),
+    light('d-balcony', 'Balcony light', 'light.balcony', 2000, 3600),
+    {
+      id: 'd-boiler', name: 'Boiler', invalid: false, bindings: { control: 'switch.boiler', power: 'sensor.boiler_power' },
+      placement: { mode: 'none' },
+      props: { kind: 'equipment', shape: 'circle', width: 600, depth: 400, diameter: 500, icon: 'mdi:water-boiler', label: '', controllable: true },
+    },
+    { id: 'd-sleep', name: 'Sleep', invalid: false, bindings: { control: 'virtual.d-sleep' }, placement: { mode: 'free', x: 3200, y: 2400, rotation: 0 }, props: { kind: 'virtual_switch' } },
+    { id: 'd-guests', name: 'Guests', invalid: false, bindings: { control: 'virtual.d-guests' }, placement: { mode: 'none' }, props: { kind: 'virtual_switch' } },
+  );
+  const ml = p.rules!.find(r => r.id === 'rule-ml')!;
+  ml.name = 'Light motion control Kitchen';
+  const variant = (id: string, name: string, lightId: string, buttons: Id[], enabled?: false): Rule =>
+    ({ ...structuredClone(ml), id, name, ...(enabled === false ? { enabled } : {}), motionLight: { ...structuredClone(ml.motionLight!), light: lightId, buttons } });
+  const fixed = { combine: 'any' as const, inputs: [], onDelay: 0, offDelay: 0, onTrue: [], onFalse: [] };
+  p.rules!.push(
+    variant('rule-hall', 'Light motion control Hall', 'd-sconce', ['d-button-ml']),
+    variant('rule-wc', 'Light motion control WC', 'd-wc-light', []),
+    variant('rule-balcony', 'Light motion control Balcony', 'd-balcony', ['d-button-ml'], false),
+    { id: 'rule-boiler', name: 'Cost effective boiler', zoneId: 'r0', ...fixed, boiler: { device: 'd-boiler', button: 'd-button-ml' } },
+  );
+  return p;
+}
+const MODES_RULES: Record<string, RuleTrace> = {
+  ...ROOM_RULES,
+  'rule-ml': MOTION_LIGHT_AUTO,
+  'rule-hall': MOTION_LIGHT_MANUAL,
+  'rule-wc': motionLightTrace({ light: null }, { status: 'error', reason: 'target unavailable', verdict: false }),
+  'rule-boiler': BOILER_RULES['rule-boiler-nl'],
+};
+
+/**
  * Scene `control`: the `timed` room plus the smart button "Button hall" (toggle) and a load control rule `rule-control`
  * "Load control Main": sources Button hall (gives toggle), Switch hall (a wall switch input) and Held motion; gate
  * Daylight dark; When on: Ceiling light, Vent; When off: Ceiling light, Vent, Water valve close; When toggle: Socket.
@@ -966,6 +1012,10 @@ export const SCENES: Record<string, Scene> = {
   'motionlight-waiting': { plans: [motionLightPlan()], rulesFrame: { ...ROOM_RULES, 'rule-ml': MOTION_LIGHT_WAITING } },
   'motionlight-sleep': { plans: [sleepPlan()], rulesFrame: { ...ROOM_RULES, 'rule-ml': MOTION_LIGHT_SLEEP }, virtualStates: { 'd-sleep': 'on' } },
   'motionlight-sleep-off': { plans: [sleepPlan()], rulesFrame: { ...ROOM_RULES, 'rule-ml': MOTION_LIGHT_SLEEP_OFF }, virtualStates: { 'd-sleep': 'off' } },
+  modes: {
+    plans: [modesPlan()], rulesFrame: MODES_RULES, virtualStates: { 'd-sleep': 'on', 'd-guests': 'off' },
+    states: { 'light.wc': { state: 'unavailable', last_changed: new Date().toISOString(), attributes: {} }, 'light.balcony': { state: 'off', last_changed: new Date().toISOString(), attributes: {} } },
+  },
   announce: { plans: [announcePlan()], rulesFrame: { ...BOILER_RULES, 'rule-announce': ANNOUNCE_TRACE } },
   beurer: { plans: [beurerPlan()], rulesFrame: BEURER_RULES },
   'beurer-cycle': { plans: [beurerPlan()], rulesFrame: { ...ROOM_RULES, 'rule-beurer': beurerTrace({ cycleAt: undefined, pausedUntil: Date.now() + 3_000, heater: 'off' }) } },

@@ -5,11 +5,24 @@ import { messageOf } from '../errors';
 import { t } from '../i18n';
 import { RETRY_MAX, RETRY_MS, RETRY_SLOW_MS } from './rules-feed';
 
+/** The device a mode rule controls (on the plan or not) with its control entity; `entity` null = unbound. */
+export interface ViewDevice { id: Id; name: string; entity: string | null }
+
+/**
+ * A rule with a mode (Light motion control, boiler) as the view carries it: the mode bubbles read its ModeRule part.
+ * `button` = a button can take the rule out of auto (absent: always auto); `device` null = the device is missing.
+ */
+export interface ViewRule extends ModeRule { name: string; button?: true; device: ViewDevice | null }
+
+/** A virtual switch of the plan (on the plan or not). */
+export interface ViewSwitch { id: Id; name: string }
+
 /**
  * What a dashboard card may read of a saved plan (the server's `view.plan_view`): the levels with only the devices on
- * the plan, and for the mode bubbles which light / boiler a rule controls. No power schematic, no rule configuration.
+ * the plan, the rules with a mode (`rules`, plan order) and every virtual switch (`switches`, plan order). No power
+ * schematic, no other rule configuration.
  */
-export interface ViewPlan { id: Id; name: string; revision: number; levels: Level[]; rules: ModeRule[] }
+export interface ViewPlan { id: Id; name: string; revision: number; levels: Level[]; rules: ViewRule[]; switches: ViewSwitch[] }
 
 /** One `plan_studio/view/subscribe` event: the view (null = no such plan, or no plan at all) and the server's version. */
 interface ViewEvent { plan: ViewPlan | null; version: string }

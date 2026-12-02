@@ -1,11 +1,10 @@
-import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
+import { LitElement, css, html, type TemplateResult } from 'lit';
 import { deviceCommand, type HassLike } from '../api';
 import type { BindingRole, Device, Id, Level, Pt } from '../model/types';
 import { activeRoleSpecs } from '../model/bindings';
 import { isBlocker } from '../model/rules';
 import { deviceAt } from '../geometry/devices';
 import { screenToMm } from '../panel/viewport';
-import { messageOf } from '../errors';
 import { renderLevel } from '../render/plan-svg';
 import { paletteFor } from '../render/theme';
 import { bubbleStyles } from '../render/bubble-styles';
@@ -18,11 +17,8 @@ import { DeviceEventTracker, eventSources } from '../live/device-events';
 import { deviceLive, liveBubbles } from '../live/device-live';
 import { ruleModeBubbles } from '../live/rule-mode';
 import { t } from '../i18n';
-
-/** The integration version this bundle was built from (Vite `define`, from manifest.json). */
-declare const __PLAN_STUDIO_VERSION__: string | undefined;
-/** Empty where the bundle is not built with the define (dev harness): then no reload line. */
-const BUNDLE_VERSION = typeof __PLAN_STUDIO_VERSION__ === 'string' ? __PLAN_STUDIO_VERSION__ : '';
+import { configPlan, configTitle, readConfig, seesChange } from './card-inputs';
+import { FailureLine, lineStyles, noPlanMessage, renderLines, renderMessage } from './card-lines';
 
 /** The card's YAML: `plan` missing = the first plan of the store; `cones` missing = true ("Cones & zones" of the Binding step). */
 export interface PlanCardConfig { type?: string; plan?: string; title?: string; cones?: boolean }
@@ -39,12 +35,6 @@ const TAP_PX = 10;
 const LONG_PRESS_MS = 500;
 /** Hit tolerance around a device (screen px). */
 const HIT_PX = 12;
-/** How long a failed command's line shows. */
-const FAILURE_MS = 5000;
-/** Worded reasons of the server's command error codes; any other code shows the server's message. */
-const REASON_KEYS = new Map([
-  ['not_allowed', 'card.error.not_allowed'], ['unauthorized', 'card.error.unauthorized'], ['unavailable', 'card.error.unavailable'], ['not_ready', 'card.error.not_ready'],
-]);
 
 /**
  * The Home Assistant entity the device's dialog shows: its first bound entity in the order control, state, then the
@@ -109,7 +99,7 @@ const isEmpty = (level: Level): boolean => level.nodes.length === 0 && level.dev
  *   Assistant entity dialog of its first bound entity. A failed command shows `<name>: <reason>` for 5 s.
  */
 export class PlanStudioPlanCard extends LitElement {
-  static styles = [bubbleStyles, css`
+  static styles = [bubbleStyles, lineStyles, css`
     :host { display: block; }
     ha-card { overflow: hidden; }
     svg.plan {
@@ -117,9 +107,6 @@ export class PlanStudioPlanCard extends LitElement {
       touch-action: manipulation;
     }
     svg.plan.tappable { cursor: pointer; }
-    .msg { padding: 16px; color: var(--secondary-text-color); }
-    .line { padding: 4px 16px 8px; font-size: 12px; color: var(--secondary-text-color); }
-    .line.error { color: var(--error-color, #db4437); }
   `];
 
   /** The visual editor Home Assistant shows for the card. */
@@ -140,8 +127,8 @@ export class PlanStudioPlanCard extends LitElement {
   private press: Press | null = null;
   /** Devices whose command is on its way: another tap on them is ignored. */
   private readonly inFlight = new Set<Id>();
-  /** The line of the latest failed command, until its timer clears it. */
-  private failure: { text: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** The line of the latest failed command. */
+  private readonly failure = new FailureLine(this);
   /** A mouse is over a switchable device (pointer cursor). */
   private hover = false;
 
@@ -157,8 +144,7 @@ export class PlanStudioPlanCard extends LitElement {
 
   /** Home Assistant calls it with the YAML; only a non-object is refused (unknown keys are ignored). */
   setConfig(config: unknown): void {
-    if (typeof config !== 'object' || config === null || Array.isArray(config)) throw new Error(t('card.badConfig'));
-    this.config = { ...(config as PlanCardConfig) };
+    this.config = readConfig<PlanCardConfig>(config);
     this.requestUpdate();
   }
 
@@ -208,8 +194,7 @@ export class PlanStudioPlanCard extends LitElement {
     this.resizeObs?.disconnect();
     this.resizeObs = null;
     this.endPress();
-    if (this.failure) clearTimeout(this.failure.timer);
-    this.failure = null;
+    this.failure.clear();
     this.hover = false;
   }
 
@@ -228,15 +213,9 @@ export class PlanStudioPlanCard extends LitElement {
   }
 
   /** The configured plan id; null = the first plan of the store. */
-  private get planId(): string | null {
-    const p = this.config.plan;
-    return typeof p === 'string' && p ? p : null;
-  }
+  private get planId(): string | null { return configPlan(this.config); }
 
-  private get header(): string | undefined {
-    const title = this.config.title;
-    return typeof title === 'string' && title ? title : undefined;
-  }
+  private get header(): string | undefined { return configTitle(this.config); }
 
   /** The shown level: the first of the latest view; null while there is none. */
   private get level(): Level | null {
@@ -259,9 +238,8 @@ export class PlanStudioPlanCard extends LitElement {
 
   /** Whether the next hass changes what the card shows: the theme, the connection or the state of a bound entity. */
   private sees(old: HassLike, next: HassLike): boolean {
-    if (!!old.themes?.darkMode !== !!next.themes?.darkMode || old.connection !== next.connection) return true;
     const level = this.level;
-    return !!level && this.boundIds(level).some(id => old.states?.[id] !== next.states?.[id]);
+    return seesChange(old, next, level ? this.boundIds(level) : []);
   }
 
   /** Watches what an attached card with a hass shows; everything stops otherwise. */
@@ -317,12 +295,7 @@ export class PlanStudioPlanCard extends LitElement {
   }
 
   protected render(): TemplateResult {
-    return html`<ha-card .header=${this.header}>${this.renderBody()}${this.renderStatus()}${this.renderLines()}</ha-card>`;
-  }
-
-  /** The live region of the failed command line; always there, so a screen reader announces what appears in it. */
-  private renderStatus(): TemplateResult {
-    return html`<div role="status">${this.failure ? html`<div class="line error">${this.failure.text}</div>` : nothing}</div>`;
+    return html`<ha-card .header=${this.header}>${this.renderBody()}${this.failure.render()}${this.renderLines()}</ha-card>`;
   }
 
   /** Screen px per plan mm at the card width (400 px until measured). */
@@ -438,37 +411,16 @@ export class PlanStudioPlanCard extends LitElement {
     if (!conn || !planId || this.inFlight.has(d.id)) return;
     this.inFlight.add(d.id);
     void deviceCommand(conn, planId, d.id, 'toggle')
-      .catch(err => this.showFailure(d.name, err))
+      .catch(err => this.failure.show(d.name, err))
       .finally(() => this.inFlight.delete(d.id));
   }
 
-  /** `<name>: <reason>` for FAILURE_MS; a newer failure replaces it and gets its own time. */
-  private showFailure(name: string, err: unknown): void {
-    const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
-    const key = typeof code === 'string' ? REASON_KEYS.get(code) : undefined;
-    const reason = key ? t(key) : messageOf(err);
-    const text = t('card.error.line').replace(/\{(name|reason)\}/g, (_, k: string) => (k === 'name' ? name : reason));
-    if (this.failure) clearTimeout(this.failure.timer);
-    const failure = {
-      text,
-      timer: setTimeout(() => {
-        if (this.failure !== failure) return;
-        this.failure = null;
-        this.requestUpdate();
-      }, FAILURE_MS),
-    };
-    this.failure = failure;
-    this.requestUpdate();
-  }
-
   private renderBody(): TemplateResult {
-    const msg = (text: string) => html`<div class="msg">${text}</div>`;
     const plan = this.viewFeed.plan;
-    if (!this.viewFeed.ready) return msg(t('card.loading'));
-    if (!plan) return msg(t(this.planId === null ? 'card.noPlans' : 'card.notFound'));
+    if (!plan) return renderMessage(noPlanMessage(this.viewFeed, this.planId));
     const level = this.level;
     const box = level && !isEmpty(level) ? cardViewBox(level) : null;
-    if (!level || !box) return msg(t('card.empty'));
+    if (!level || !box) return renderMessage(t('card.empty'));
     return this.renderPlan(plan, level, box);
   }
 
@@ -501,9 +453,6 @@ export class PlanStudioPlanCard extends LitElement {
   /** A feed error (the retries go on) and the reload line when the server runs another version than this bundle. */
   private renderLines(): TemplateResult {
     const error = this.viewFeed.error ?? this.containerFeed.error ?? this.rulesFeed.error ?? this.virtualFeed.error;
-    const server = this.viewFeed.serverVersion;
-    const stale = BUNDLE_VERSION !== '' && server !== null && server !== BUNDLE_VERSION;
-    return html`${error !== null ? html`<div class="line error">${error}</div>` : nothing}${stale
-      ? html`<div class="line">${t('card.updated')}</div>` : nothing}`;
+    return renderLines(error, this.viewFeed.serverVersion);
   }
 }

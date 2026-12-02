@@ -47,7 +47,10 @@ describe('mock hass: the dashboard card commands', () => {
     expect(first.plan.id).toBe('A');
     const level = (first.plan.levels as { devices: { id: string }[] }[])[0];
     expect(level.devices.map(d => d.id)).toEqual(['on']);
-    expect(first.plan.rules).toEqual([{ id: 'r-ml', enabled: false, motionLight: { light: 'on', sensors: ['s'] } }]);
+    expect(first.plan.rules).toEqual([{
+      id: 'r-ml', name: 'ML', enabled: false, device: { id: 'on', name: 'Lamp', entity: 'light.a' }, motionLight: { light: 'on', sensors: ['s'] },
+    }]);
+    expect(first.plan.switches).toEqual([]);
     expect(first.plan).not.toHaveProperty('power');
     const b = await firstFrame(h, { type: 'plan_studio/view/subscribe', plan_id: 'B' }) as { plan: { name: string } };
     expect(b.plan.name).toBe('Cottage');
@@ -59,5 +62,20 @@ describe('mock hass: the dashboard card commands', () => {
   it('device/command answers {}', async () => {
     expect(await hass().connection.sendMessagePromise({ type: 'plan_studio/device/command', plan_id: 'A', device_id: 'on', do: 'toggle' }))
       .toEqual({});
+  });
+
+  it('the view of the modes card: button, a device not on the plan, virtual switches on the plan or not; rule/press answers {}', async () => {
+    const p = plan('A', 'Home');
+    p.levels[0].devices!.push(
+      { id: 'v1', name: 'Sleep', invalid: false, bindings: { control: 'virtual.v1' }, placement: { mode: 'free', x: 1, y: 1, rotation: 0 }, props: { kind: 'virtual_switch' } },
+      { id: 'v2', name: 'Guests', invalid: false, bindings: { control: 'virtual.v2' }, placement: { mode: 'none' }, props: { kind: 'virtual_switch' } },
+    );
+    p.rules!.push({ id: 'r-b', name: 'Boiler', zoneId: null, combine: 'any', inputs: [], onDelay: 0, offDelay: 0, onTrue: [], onFalse: [],
+      boiler: { device: 'off', button: 'v1' } });
+    const h = createMockHass({ storage: memoryStorage({ [STORAGE_KEY]: JSON.stringify({ plans: { A: p } }) }) });
+    const view = (await firstFrame(h, { type: 'plan_studio/view/subscribe' }) as { plan: Record<string, unknown> }).plan;
+    expect(view.rules).toContainEqual({ id: 'r-b', name: 'Boiler', button: true, device: { id: 'off', name: 'PC', entity: null }, boiler: { device: 'off' } });
+    expect(view.switches).toEqual([{ id: 'v1', name: 'Sleep' }, { id: 'v2', name: 'Guests' }]);
+    expect(await h.connection.sendMessagePromise({ type: 'plan_studio/rule/press', plan_id: 'A', rule_id: 'r-b', do: 'auto' })).toEqual({});
   });
 });
