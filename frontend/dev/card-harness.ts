@@ -11,6 +11,8 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import '../src/cards/index';
 import type { HassLike } from '../src/api';
+import type { Device } from '../src/model/types';
+import { isBlocker } from '../src/model/rules';
 
 /** The element of each `card=` value. */
 const TAGS = { plan: 'plan-studio-plan-card', modes: 'plan-studio-modes-card', rules: 'plan-studio-rules-card', power: 'plan-studio-power-card' } as const;
@@ -95,9 +97,15 @@ function openFirstAsk(card: HTMLElement, tag: string): boolean {
     input?.click();
     return !!input;
   }
-  const c = card as unknown as { level?: { devices: { id: string; props: { kind: string } }[] } | null; tap(d: unknown): void };
+  const c = card as unknown as {
+    level?: { devices: Device[] } | null; liveStates?: Record<string, { state?: unknown } | undefined>; tap(d: Device): void;
+  };
   const lights = ['ceiling_light', 'wall_light', 'virtual_switch'];
-  const d = c.level?.devices.find(x => ['socket', 'exhaust_fan', 'equipment'].includes(x.props.kind) && !lights.includes(x.props.kind));
+  const d = c.level?.devices.find(x => {
+    const control = x.bindings?.control;
+    const raw = control ? c.liveStates?.[control]?.state : undefined;
+    return isBlocker(x) && !lights.includes(x.props.kind) && (raw === 'on' || raw === 'off');
+  });
   if (d) c.tap(d);
   return !!d;
 }

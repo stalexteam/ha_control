@@ -39,7 +39,6 @@ describe('ConfirmDialog', () => {
     button.click();
     button.click(); // a second click on the detached button: the guard
     expect(run).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledTimes(1);
     expect(d.open).toBe(false);
     expect(dialog()).toBeNull();
   });
@@ -137,6 +136,68 @@ describe('ConfirmDialog: pointer clicks and close', () => {
     el.dispatchEvent(new Event('close'));
     expect(d.open).toBe(false);
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('ConfirmDialog: native close and late events', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  /** Gives the rendered dialog a close spy and the open state, as the browser has it after showModal. */
+  function opened(el: HTMLDialogElement) {
+    const spy = vi.fn();
+    Object.defineProperty(el, 'close', { value: spy, configurable: true });
+    Object.defineProperty(el, 'open', { value: true, configurable: true });
+    return spy;
+  }
+
+  it('Cancel, Confirm, a backdrop click and clear each close the element once', () => {
+    for (const how of ['cancel', 'confirm', 'backdrop', 'clear'] as const) {
+      const { d, dialog, btn } = setup();
+      d.ask({ text: 'q', action: 'Go', run: () => {} });
+      const spy = opened(dialog()!);
+      if (how === 'cancel') btn('cancel').click();
+      else if (how === 'confirm') btn('confirm').click();
+      else if (how === 'backdrop') dialog()!.click();
+      else d.clear();
+      expect(spy, how).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('an element that is not open is not closed', () => {
+    const { d, dialog, btn } = setup();
+    d.ask({ text: 'q', action: 'Go', run: () => {} });
+    const spy = vi.fn();
+    Object.defineProperty(dialog()!, 'close', { value: spy, configurable: true });
+    Object.defineProperty(dialog()!, 'open', { value: false, configurable: true });
+    btn('cancel').click();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('a late close or cancel of an old question does not touch the newer one', () => {
+    const { d, dialog, btn } = setup();
+    const runA = vi.fn();
+    const runB = vi.fn();
+    d.ask({ text: 'A', action: 'Go', run: runA });
+    const a = dialog()!;
+    btn('cancel').click();
+    d.ask({ text: 'B', action: 'Go', run: runB });
+    expect(dialog()).not.toBe(a);
+    a.dispatchEvent(new Event('close'));
+    a.dispatchEvent(new Event('cancel'));
+    expect(d.open).toBe(true);
+    expect(dialog()!.querySelector('.text')!.textContent).toBe('B');
+    expect(runB).not.toHaveBeenCalled();
+  });
+
+  it('asking B while A is open reuses the element and Confirm runs B only', () => {
+    const { d, btn } = setup();
+    const runA = vi.fn();
+    const runB = vi.fn();
+    d.ask({ text: 'A', action: 'Go', run: runA });
+    d.ask({ text: 'B', action: 'Go', run: runB });
+    btn('confirm').click();
+    expect(runA).not.toHaveBeenCalled();
+    expect(runB).toHaveBeenCalledTimes(1);
   });
 });
 

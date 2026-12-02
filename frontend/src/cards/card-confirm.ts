@@ -34,12 +34,17 @@ export const confirmStyles = css`
  * the question's `run` once; Cancel, Esc and a click on the backdrop close it without running; `clear` closes it
  * silently (the card is detached). The host is re-rendered on every change. A pointer click (`detail > 0`) counts only
  * after a `pointerdown` on the dialog since it opened: on touch the tap that opened it makes its click later, over the
- * modal, and that ghost click must neither close it nor confirm. Keyboard clicks and Esc always work.
+ * modal, and that ghost click must neither close it nor confirm. Keyboard clicks and Esc always work. Closing calls the
+ * element's native `close()`, so the browser returns the keyboard focus to what had it before the dialog opened. The
+ * native `close` event comes later and every handler is bound to its own question, so a late event of an old question
+ * is a no-op once another one is current.
  */
 export class ConfirmDialog {
   private current: ConfirmAsk | null = null;
   /** A pointerdown landed on the dialog since it opened. */
   private armed = false;
+  /** The rendered `<dialog>` element (kept for its native close). */
+  private el: HTMLDialogElement | null = null;
 
   constructor(private readonly host: { requestUpdate(): void }) {}
 
@@ -55,12 +60,25 @@ export class ConfirmDialog {
   clear(): void {
     this.current = null;
     this.armed = false;
+    this.closeElement();
   }
 
   private close(): void {
     this.current = null;
     this.armed = false;
+    this.closeElement();
     this.host.requestUpdate();
+  }
+
+  /** Closes the element natively when it is open, so the focus goes back. */
+  private closeElement(): void {
+    const d = this.el;
+    if (d && d.open && typeof d.close === 'function') d.close();
+  }
+
+  /** Closes when `a` is still the current question; a late event of an older one does nothing. */
+  private closeFor(a: ConfirmAsk): void {
+    if (this.current === a) this.close();
   }
 
   /** Whether a click counts: a keyboard click always, a pointer click only after a pointerdown on the dialog. */
@@ -80,6 +98,7 @@ export class ConfirmDialog {
    */
   private readonly shown = (el?: Element): void => {
     const d = el as HTMLDialogElement | undefined;
+    this.el = d ?? null;
     if (!d) return;
     queueMicrotask(() => {
       if (!d.isConnected || d.hasAttribute('open')) return;
@@ -91,13 +110,13 @@ export class ConfirmDialog {
   render(): TemplateResult | typeof nothing {
     const a = this.current;
     if (!a) return nothing;
-    return html`<dialog class="confirm" ${ref(this.shown)} @cancel=${() => this.close()}
-      @close=${() => this.close()} @pointerdown=${() => { this.armed = true; }}
-      @click=${(e: Event) => { if ((e.target as Element).localName === 'dialog' && this.counts(e)) this.close(); }}>
+    return html`<dialog class="confirm" ${ref(this.shown)} @cancel=${() => this.closeFor(a)}
+      @close=${() => this.closeFor(a)} @pointerdown=${() => { this.armed = true; }}
+      @click=${(e: Event) => { if ((e.target as Element).localName === 'dialog' && this.counts(e)) this.closeFor(a); }}>
       <div class="box">
         <p class="text">${a.text}</p>${a.note ? html`<p class="note">${a.note}</p>` : nothing}
         <div class="buttons">
-          <button type="button" data-act="cancel" autofocus @click=${(e: Event) => { if (this.counts(e)) this.close(); }}>${t('card.confirm.cancel')}</button>
+          <button type="button" data-act="cancel" autofocus @click=${(e: Event) => { if (this.counts(e)) this.closeFor(a); }}>${t('card.confirm.cancel')}</button>
           <button type="button" data-act="confirm" @click=${(e: Event) => { if (this.counts(e)) this.confirm(a); }}>${a.action}</button>
         </div>
       </div></dialog>`;
