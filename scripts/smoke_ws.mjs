@@ -179,6 +179,18 @@ async function run() {
   await setEntity(ENTITY, null);
   const g = await call({ type: "plan_studio/plans/get", plan_id: id });
   if (g.success || g.error.code !== "not_found") fail("expected not_found, got " + JSON.stringify(g));
+  // Dashboard cards: the view lists every rule by id, name, zone and kind, and nothing of its configuration.
+  const rid = `${id}-r`;
+  const rule = { id: `${rid}-1`, name: "Smoke rule", zoneId: null, enabled: false, combine: "any", inputs: [], onDelay: 0, offDelay: 0, onTrue: [], onFalse: [] };
+  expectOk(await call({ type: "plan_studio/plans/save", plan: { ...plan, id: rid, levels: [{ ...level, id: `${rid}-l1` }], rules: [rule] }, expected_revision: null }), "save with a rule");
+  created.planId = rid;
+  const ruleSub = await call({ type: "plan_studio/view/subscribe", plan_id: rid });
+  expectOk(ruleSub, "view subscribe with a rule");
+  same((await nextEvent(ruleSub.id, "view event with a rule"))?.plan?.rules,
+    [{ id: rule.id, name: "Smoke rule", zoneId: null, kind: "condition", enabled: false }], "view rule entry");
+  expectOk(await call({ type: "unsubscribe_events", subscription: ruleSub.id }), "view unsubscribe with a rule");
+  expectOk(await call({ type: "plan_studio/plans/delete", plan_id: rid }), "delete the plan with a rule");
+  created.planId = null;
 
   // Power: a grid reading the smoke sensor wired to a remainder; every event is a full frame.
   const block = (bid, kind, props = {}) => ({ id: bid, kind, x: 0, y: 0, ...props });
