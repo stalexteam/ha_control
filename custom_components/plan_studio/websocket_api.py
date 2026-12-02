@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 import voluptuous as vol
@@ -15,6 +16,9 @@ from .live import CommandError
 from .power import POSITIONS
 from .repo import RevisionConflict, validate_revision
 from .view import plan_summaries, subscribe_view
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _store(hass: HomeAssistant):
@@ -57,6 +61,7 @@ PRESS_ERRORS = {
     "not_allowed": "This rule has no mode button, is disabled or is broken",
     "not_ready": "Home Assistant has not started yet",
     "unavailable": "The device has no data",
+    "unauthorized": "not allowed for this user",
 }
 
 
@@ -346,8 +351,14 @@ def ws_rule_press(hass, connection, msg):
     if live is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
-    code = live.engine.screen_press(msg["plan_id"], msg["rule_id"], msg["do"])
+    code = live.engine.screen_press(
+        msg["plan_id"], msg["rule_id"], msg["do"],
+        lambda entity_id: connection.user.permissions.check_entity(entity_id, POLICY_CONTROL),
+    )
     if code is not None:
         connection.send_error(msg["id"], code, PRESS_ERRORS.get(code, code))
         return
+    _LOGGER.info(
+        "Screen mode press by user %s: plan %s, rule %s, %s", connection.user.id, msg["plan_id"], msg["rule_id"], msg["do"]
+    )
     connection.send_result(msg["id"], {})

@@ -20,18 +20,21 @@ export type ModesRow = { kind: 'rule'; id: Id; name: string; rule: ViewRule } | 
 /** A device's state for the card: null = no data (no entity, no state, unavailable, unknown or anything but on / off). */
 type OnOff = 'on' | 'off' | null;
 
-/** A screen press words its errors as a command, except not_allowed: the rule has no mode button (any more). */
-const PRESS_REASONS: ReadonlyMap<string, string> = new Map([...COMMAND_REASONS, ['not_allowed', 'card.error.noModeButton']]);
+/** A screen press words its errors as a command, except not_allowed: the server's own message says why (no button, disabled, broken). */
+const PRESS_REASONS: ReadonlyMap<string, string> = new Map([...COMMAND_REASONS].filter(([code]) => code !== 'not_allowed'));
 
 /** Home Assistant's card size unit (px) and the height of one row (px). */
 const SIZE_UNIT_PX = 50;
 const ROW_PX = 56;
 
+/** A rule's name for a row and a failure line: its own, else its device's, else its id. */
+const ruleLabel = (rule: ViewRule): string => rule.name || rule.device?.name || rule.id;
+
 /** Every row a plan can show, in card order: the rules with a mode, then the virtual switches, each in plan order. */
 export function planRows(plan: ViewPlan): ModesRow[] {
   return [
-    ...plan.rules.map((rule): ModesRow => ({ kind: 'rule', id: rule.id, name: rule.name, rule })),
-    ...plan.switches.map((s): ModesRow => ({ kind: 'switch', id: s.id, name: s.name })),
+    ...(plan.rules ?? []).map((rule): ModesRow => ({ kind: 'rule', id: rule.id, name: ruleLabel(rule), rule })),
+    ...(plan.switches ?? []).map((s): ModesRow => ({ kind: 'switch', id: s.id, name: s.name })),
   ];
 }
 
@@ -76,8 +79,9 @@ const icon = (path: string, kind: string, on: boolean): TemplateResult =>
  *   with a button; a press of the other mode sends `plan_studio/rule/press`, the mode shown is always the feed's) and
  *   the device's switch.
  * - A virtual switch row: the name, its state (from the virtual feed) and its switch.
- * - A switch is the hand command `plan_studio/device/command` toggle (the mode never changes); it keeps showing the real
- *   state and is disabled while the device has no data. One command and one press per row at a time.
+ * - A switch is the hand command `plan_studio/device/command` toggle. It does not change the mode of Light motion control;
+ *   for Cost effective boiler a relay switched by hand ends auto (the engine's rule for any switch by other means), so
+ *   the row turns to manual. It keeps showing the real state and is disabled while the device has no data. One command and one press per row at a time.
  * - A failed command or press shows `<row name>: <reason>` under the list for 5 s.
  * - Feeds run only while the card is attached and has a hass: the view, the rules (only with a rule row shown) and the
  *   virtual switches (only with a switch row shown). A new `hass` re-renders only when the state object of a shown
@@ -240,7 +244,7 @@ export class PlanStudioModesCard extends LitElement {
     if (!conn || !planId || this.pressing.has(rule.id) || modeOf(this.rulesFeed.trace(rule.id)) === what) return;
     this.pressing.add(rule.id);
     void rulePress(conn, planId, rule.id, what)
-      .catch(err => this.failure.show(rule.name, err, PRESS_REASONS))
+      .catch(err => this.failure.show(ruleLabel(rule), err, PRESS_REASONS))
       .finally(() => this.pressing.delete(rule.id));
   }
 

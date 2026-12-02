@@ -325,7 +325,7 @@ describe('Modes card: failed commands', () => {
   beforeEach(() => { document.body.innerHTML = ''; });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('"<row name>: <reason>" under the list for 5 s; the Plan card\'s words, and not_allowed of a press = no mode button', async () => {
+  it('"<row name>: <reason>" under the list for 5 s; the Plan card\'s words, and not_allowed of a press = the server message', async () => {
     const { el, pending } = await shown();
     expect(q(el, '[role="status"]')).not.toBeNull();
     expect(status(el)).toBe('');
@@ -337,7 +337,7 @@ describe('Modes card: failed commands', () => {
     modeButton(el, 'r-kitchen', 'manual')!.click();
     pending.at(-1)!.reject({ code: 'not_allowed', message: 'x' });
     await settle();
-    expect(status(el)).toBe('Light Kitchen: this rule has no mode button');
+    expect(status(el)).toBe('Light Kitchen: x');  // not_allowed of a press shows the server's own message
     modeButton(el, 'r-hall', 'auto')!.click();
     pending.at(-1)!.reject({ code: 'unavailable', message: 'x' });
     await settle();
@@ -454,5 +454,33 @@ describe('Modes card: card contract', () => {
     const few = await shown({ rules: [KITCHEN], switches: [] });
     const many = await shown();
     expect(many.el.getCardSize()).toBeGreaterThan(few.el.getCardSize());
+  });
+});
+
+describe('Modes card: older server and nameless rules', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('a view without switches (a server not yet restarted) still renders its rules and the reload line', async () => {
+    const c = cardConnection();
+    const el = await mountModesCard(hassOf(c.connection, STATES));
+    const { switches: _omitted, ...old } = view([KITCHEN], []);
+    c.last(VIEW).push(frame(old as never, '99.0.0'));
+    await el.updateComplete;
+    expect(rowIds(el)).toEqual(['r-kitchen']);
+    expect(lines(el)).toEqual(['Plan Studio was updated: reload the page']);
+  });
+
+  it('a rule without a name shows the device name, then the rule id, in its row and in a failure line', async () => {
+    const nameless: ViewRule = { ...KITCHEN, id: 'r-k2', name: '' };
+    const bare: ViewRule = { ...HALL, id: 'r-bare', name: '', device: null };
+    const { el, pending } = await shown({ rules: [nameless, bare], switches: [] });
+    expect(row(el, 'r-k2').querySelector('.name')?.textContent?.trim()).toBe('Kitchen light');
+    expect(row(el, 'r-bare').querySelector('.name')?.textContent?.trim()).toBe('r-bare');
+    modeButton(el, 'r-k2', 'manual')!.click();
+    pending.at(-1)!.reject({ code: 'not_ready', message: 'x' });
+    await flush();
+    await el.updateComplete;
+    expect(status(el)).toBe('Kitchen light: Home Assistant is still starting');
   });
 });

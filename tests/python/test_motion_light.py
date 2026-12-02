@@ -3182,4 +3182,45 @@ def test_screen_press_equals_the_button_intent():
         b.press("btn", "auto") if what == "auto" else b.press("btn", "set", value)
         assert a.calls == b.calls and a.saved == b.saved, n
         assert a.engine.snapshot("p") == b.engine.snapshot("p"), n
-    assert a.tr("c")["inputs"][0]["value"] is None  # the last case: the consumer followed the manual rule
+        if setup is with_consumer:  # the consumer followed the manual rule
+            assert a.tr("c")["inputs"][0]["value"] is None, n
+
+
+def test_screen_press_of_a_user_without_control_permission_changes_nothing():
+    """Review fix 1: allowed(entity) is asked for the light's entity, for auto and manual; a refusal is unauthorized."""
+    w = lit([ml_rule(buttons=("btn",))])
+    before, saved = w.engine.snapshot("p"), list(w.saved)
+    asked = []
+
+    def deny(eid):
+        asked.append(eid)
+        return False
+
+    for what in ("auto", "manual"):
+        assert w.engine.screen_press("p", "m", what, deny) == "unauthorized", what
+    assert asked == ["light.k", "light.k"]
+    assert w.engine.snapshot("p") == before and w.calls == [] and w.saved == saved
+    assert w.engine.screen_press("p", "m", "manual", lambda e: e == "light.k") is None and w.ml()["mode"] == "manual"
+    assert w.engine.screen_press("p", "m", "auto", lambda e: True) is None and w.ml()["mode"] == "auto"
+
+
+def test_screen_manual_then_auto_on_the_entrance_shape():
+    """Review fix 2: the button is a wall switch over the light's own relay. Manual in auto sends nothing and the light
+    stays on; auto decides at once (off, no motion); the off's arrival is not a flip; a hand flip then is manual."""
+    w = entrance()
+    w.pir("on")
+    assert w.calls == [E_ON]
+    w.change("switch.entrance", "on")  # its confirmation
+    w.pir("off")
+    w.calls.clear()
+    assert screen(w, "manual") is None
+    assert w.ml()["mode"] == "manual" and w.calls == []
+    w.advance(T0 + 3600)
+    assert w.calls == [] and w.ml()["light"] == "on" and w.ml()["mode"] == "manual"
+    assert screen(w, "auto") is None
+    assert w.calls == [E_OFF] and w.ml()["mode"] == "auto"
+    w.change("switch.entrance", "off")  # the off arrives
+    assert w.ml()["mode"] == "auto" and w.calls == [E_OFF] and w.tr()["verdict"] is False
+    w.advance(T0 + 3700)
+    w.change("switch.entrance", "on")  # a person
+    assert w.ml()["mode"] == "manual" and w.calls == [E_OFF]

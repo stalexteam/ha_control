@@ -1873,3 +1873,21 @@ def test_screen_press_on_a_boiler_equals_the_button_intent():
         b.press("auto") if what == "auto" else b.press("set", value)
         assert a.calls == b.calls and a.saved == b.saved, n
         assert a.engine.snapshot("p") == b.engine.snapshot("p"), n
+
+
+def test_screen_press_of_a_user_without_control_permission_changes_nothing():
+    """Review fix 1: allowed(entity) is asked for the relay, for auto and manual; a refusal is unauthorized."""
+    w = heating()
+    before, saved, calls = w.engine.snapshot("p"), list(w.saved), list(w.calls)
+    asked = []
+
+    def deny(eid):
+        asked.append(eid)
+        return False
+
+    for what in ("auto", "manual"):
+        assert w.engine.screen_press("p", "r", what, deny) == "unauthorized", what
+    assert asked == ["switch.relay", "switch.relay"]
+    assert w.engine.snapshot("p") == before and w.calls == calls and w.saved == saved
+    assert w.engine.screen_press("p", "r", "manual", lambda e: e == "switch.relay") is None
+    assert w.b()["mode"] == "manual"

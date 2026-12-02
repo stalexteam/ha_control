@@ -278,7 +278,6 @@ const en: Dict = {
   'card.error.unauthorized': 'not allowed for this user',
   'card.error.unavailable': 'no data from the device',
   'card.error.not_ready': 'Home Assistant is still starting',
-  'card.error.noModeButton': 'this rule has no mode button',
   'card.editor.plan': 'Plan',
   'card.editor.firstPlan': 'First plan',
   'card.editor.missing': '{id} (missing)',

@@ -2840,13 +2840,15 @@ class RuleEngine:
             self._rule_event(rule, b.mode)
         dirty.add(rule.key)
 
-    def screen_press(self, plan_id: str, rule_id: str, what: str) -> "str | None":
+    def screen_press(
+        self, plan_id: str, rule_id: str, what: str, allowed: "Callable[[str], bool] | None" = None
+    ) -> "str | None":
         """A dashboard card's mode button (spec modes card §4.2): one more button of the rule. "auto" is the button's
         Auto action, "manual" a set to the state the device reads (manual, nothing commanded); both run the code of the
         rule's container intents (_motion_intent / _boiler_intent). None when taken, else the error code: not_found (no
         such loaded rule), not_allowed (not a Light motion control rule with buttons or a boiler with a button, or
-        disabled, or broken), not_ready (HA is starting), unavailable (manual while the device has no data, or a light
-        without an entity)."""
+        disabled, or broken), not_ready (HA is starting), unauthorized (allowed(entity) says no for the rule's controlled
+        entity; None = allowed), unavailable (manual while the device has no data, or a light without an entity)."""
         rule = self._rules.get((plan_id, rule_id))
         if rule is None:
             return "not_found"
@@ -2861,6 +2863,10 @@ class RuleEngine:
             return "not_allowed"
         if self._booting:
             return "not_ready"
+        if allowed is not None:
+            controlled = m.eid if m is not None else (b.relay if b is not None else None)
+            if controlled is not None and not allowed(controlled):
+                return "unauthorized"
         if m is not None:
             if m.eid is None:  # its button does nothing either
                 return "unavailable"

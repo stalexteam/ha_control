@@ -4301,6 +4301,38 @@ def test_rule_press_is_open_to_every_user_and_answers_the_error_codes(env):
     asyncio.run(go())
 
 
+def test_rule_press_needs_control_permission_for_the_controlled_entity(env):
+    """Review fix 1: a user who may not control the light gets unauthorized and nothing changes."""
+
+    async def go():
+        hass = FakeHass()
+        live = await _mstart(env, hass, light="on")
+        hass.data["plan_studio"]["live"] = live
+        cmd = env.cmds["plan_studio/rule/press"]
+        for ok in (False, True):
+            perms, sent = _Perms(ok), []
+            conn = types.SimpleNamespace(
+                user=types.SimpleNamespace(is_admin=False, id="u7", permissions=perms),
+                send_result=lambda i, r=None: sent.append(("result", i)),
+                send_error=lambda i, code, text: sent.append(("error", i, code, text)),
+            )
+            before, calls = live.engine.snapshot("p1"), len(hass.services.calls)
+            for n, do in enumerate(("manual", "auto")):
+                call = cmd(hass, conn, {"id": n, "plan_id": "p1", "rule_id": "r1", "do": do})
+                if asyncio.iscoroutine(call):
+                    await call
+            await asyncio.gather(*hass.tasks)
+            assert {e for e, _ in perms.asked} == {"light.k"} and {p for _, p in perms.asked} == {"control"}
+            if ok:
+                assert sent == [("result", 0), ("result", 1)]
+            else:
+                assert sent == [("error", n, "unauthorized", "not allowed for this user") for n in (0, 1)]
+                assert live.engine.snapshot("p1") == before and len(hass.services.calls) == calls
+                assert live.engine.snapshot("p1")["r1"]["motionLight"]["mode"] == "auto" and _msaves() == []
+
+    asyncio.run(go())
+
+
 def test_every_websocket_command_is_registered(env):
     got = []
     env.ws.websocket_api.async_register_command = lambda hass, fn: got.append(fn)
