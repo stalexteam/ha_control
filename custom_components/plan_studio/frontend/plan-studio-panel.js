@@ -3736,6 +3736,12 @@ const gm = {
   "card.empty": "The plan is empty",
   "card.updated": "Plan Studio was updated: reload the page",
   "card.error.line": "{name}: {reason}",
+  "card.confirm.on": "Switch on {name}?",
+  "card.confirm.off": "Switch off {name}?",
+  "card.confirm.onAction": "Switch on",
+  "card.confirm.offAction": "Switch off",
+  "card.confirm.cancel": "Cancel",
+  "card.confirm.boilerAuto": '"{rule}" is in auto: switching by hand makes it manual.',
   "card.error.not_allowed": "cannot be switched from here",
   "card.error.unauthorized": "not allowed for this user",
   "card.error.unavailable": "no data from the device",
@@ -13376,7 +13382,7 @@ var Dk = Object.defineProperty, Y = (t, e, n, i) => {
     (r = t[s]) && (o = r(e, n, o) || o);
   return o && Dk(e, n, o), o;
 };
-const Ok = "0.35.0", xs = (t, e, n) => n ? dm(t, e, n) : Kd(t, e), fl = class fl extends zt {
+const Ok = "0.36.0", xs = (t, e, n) => n ? dm(t, e, n) : Kd(t, e), fl = class fl extends zt {
   constructor() {
     super(), this.narrow = !1, this.plan = null, this.automationsMenu = null, this.loadError = null, this.selection = null, this.toolId = "select", this.wallType = "bearing", this.thickness = gf.bearing, this.boxMeasure = "inner", this.grid = !0, this.mode = "plan", this.bindFilter = "unbound", this.bindQuery = "", this.railCollapsed = !1, this.showAll = {}, this.zoneQuery = "", this.cones = !0, this.nextProps = Uw(), this.nextObj = $v(), this.planView = { x: -1e3, y: -1e3, scale: 0.08 }, this.powerView = { x: -40, y: -40, scale: 1 }, this.placeDeviceId = null, this.size = { w: 0, h: 0 }, this.dialog = null, this.notice = null, this.fieldNotice = null, this.pendingDraft = null, this.ruleDraft = null, this.plans = [], this.deleting = !1, this.switching = !1, this.history = null, this.lazyPower = Qd(), this.loading = !1, this.needFit = !1, this.needPowerFit = !1, this.drafts = new Xy(), this.resizeObs = null, this.session = new O$(this), this.haMeta = new E$(this), this.feed = new Yy(this, () => {
       var i;
