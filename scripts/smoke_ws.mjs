@@ -262,6 +262,22 @@ async function run() {
   expectOk(await call({ type: "unsubscribe_events", subscription: gridSub.id }), "power unsubscribe");
   expectOk(await call({ type: "unsubscribe_events", subscription: transferSub.id }), "power unsubscribe (transfer)");
   expectOk(await call({ type: "unsubscribe_events", subscription: deviceSub.id }), "power unsubscribe (devices)");
+  // Dashboard cards: the saved schematic of a plan, evaluated by the server for every user.
+  const pid = `${id}-p`;
+  expectOk(await call({ type: "plan_studio/plans/save", plan: { ...plan, id: pid, levels: [{ ...level, id: `${pid}-l1` }], power: gridSchema }, expected_revision: null }), "save with a schematic");
+  created.planId = pid;
+  const pvSub = await call({ type: "plan_studio/view/power/subscribe", plan_id: pid });
+  expectOk(pvSub, "power view subscribe");
+  const pv = await nextEvent(pvSub.id, "first power view event");
+  eq(pv?.version, manifestVersion, "power view version");
+  eq(pv?.view?.id, pid, "power view plan id");
+  eq(pv.view.power?.blocks?.length, 2, "power view blocks");
+  same(pv.view.devices, [], "power view devices");
+  if ("levels" in pv.view || "rules" in pv.view) fail("power view: levels and rules must not be in it");
+  same(pv.frame, { wires: { g_r: { power: 123, state: "live" } }, blocks: { g: { power: 123 }, r: { power: 123 } } }, "power view frame");
+  expectOk(await call({ type: "unsubscribe_events", subscription: pvSub.id }), "power view unsubscribe");
+  expectOk(await call({ type: "plan_studio/plans/delete", plan_id: pid }), "delete the plan with a schematic");
+  created.planId = null;
   await setEntity(POWER, null);
   console.log("SMOKE OK");
   process.exitCode = 0; ws.close();
