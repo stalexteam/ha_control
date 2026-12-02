@@ -21,6 +21,7 @@ def _view_module():
 
 
 view = _view_module()
+power = importlib.import_module("ps_view_under_test.power")
 
 
 def _device(did: str, mode: str, **extra) -> dict:
@@ -307,3 +308,282 @@ def test_rule_with_two_kind_keys_leaks_no_configuration():
     v = _junk_view({"id": "r", "name": "n", "control": {"secret": "SECRET-JUNK"},
                     "motionLight": {"light": "d", "sensors": [], "secret": "SECRET-JUNK"}})
     assert "SECRET-JUNK" not in json.dumps(v)
+
+
+# --- the power view (0.35.0): the saved schematic, its devices, the hub payload and the live subscription ---------
+
+
+def _power_plan() -> dict:
+    """A grid feeds an inverter that is NOT on the plan (a battery on its BAT port) which feeds a PC; a block refers to
+    a device that is gone; a lamp and a rule are not part of the schematic."""
+    inv = _device("inv", "none", name="Inverter", props={"kind": "equipment", "inverter": True},
+                  bindings={"power_in": "sensor.inv_in", "power_out": "sensor.inv_out", "control": "switch.inv"})
+    pc = _device("pc", "free", name="PC", props={"kind": "socket"},
+                 bindings={"power": "sensor.pc", "control": "switch.pc", "state": "binary_sensor.pc"})
+    lamp = _device("lamp", "free", name="Lamp", props={"kind": "ceiling_light"},
+                   bindings={"control": "light.secret_lamp"})
+    return {
+        "id": "p1", "name": "Home", "schemaVersion": 2, "revision": 9,
+        "levels": [
+            {"id": "l1", "name": "Ground", "nodes": [{"id": "n1"}], "walls": [], "zones": [{"id": "z1"}],
+             "devices": [pc, lamp]},
+            {"id": "l2", "name": "Cellar", "devices": [inv]},
+        ],
+        "power": {
+            "blocks": [
+                {"id": "g", "kind": "grid", "power": "sensor.grid", "x": 0, "y": 0},
+                {"id": "bi", "kind": "device", "deviceId": "inv", "x": 100, "y": 0},
+                {"id": "bp", "kind": "device", "deviceId": "pc", "x": 200, "y": 0},
+                {"id": "bx", "kind": "device", "deviceId": "gone", "x": 300, "y": 0},
+                {"id": "bat", "kind": "battery", "power": "sensor.bat", "x": 100, "y": 100},
+            ],
+            "wires": [
+                {"id": "w1", "from": {"block": "g", "port": "OUT"}, "to": {"block": "bi", "port": "IN"}},
+                {"id": "w2", "from": {"block": "bi", "port": "OUT"}, "to": {"block": "bp", "port": "IN"}},
+                {"id": "w3", "from": {"block": "bi", "port": "BAT"}, "to": {"block": "bat", "port": "BAT"}},
+            ],
+        },
+        "rules": [{"id": "r1", "name": "SECRET-RULE", "zoneId": "z1", "inputs": [], "onTrue": [], "onFalse": []}],
+    }
+
+
+def _states(**values) -> dict:
+    """entity -> (state, attributes) as the hub's lookup answers; `sensor__grid` stands for `sensor.grid`."""
+    return {eid.replace("__", "."): (str(v), {}) for eid, v in values.items()}
+
+
+def test_power_view_carries_the_schematic_and_its_devices_only():
+    plan = _power_plan()
+    v = view.power_view(plan)
+    assert set(v) == {"id", "name", "revision", "power", "devices"}
+    assert (v["id"], v["name"], v["revision"]) == ("p1", "Home", 9)
+    assert v["power"] == plan["power"]
+    # the devices of device blocks as stored, also the one not on the plan; not the lamp (in no block), not "gone"
+    assert v["devices"] == [plan["levels"][0]["devices"][0], plan["levels"][1]["devices"][0]]
+    text = json.dumps(v)
+    for secret in ("SECRET", "light.secret_lamp", "Ground", "Cellar", "zones", "levels", "rules"):
+        assert secret not in text, secret
+
+
+def test_power_view_is_a_deep_copy():
+    plan = _power_plan()
+    before = copy.deepcopy(plan)
+    v = view.power_view(plan)
+    v["power"]["blocks"][0]["power"] = "sensor.other"
+    v["power"]["wires"].pop()
+    v["devices"][0]["props"]["kind"] = "x"
+    v["devices"][1]["bindings"]["power_in"] = "sensor.other"
+    assert plan == before
+
+
+def test_power_view_of_a_plan_without_a_schematic():
+    plan = _power_plan()
+    del plan["power"]
+    assert view.power_view(plan) == {"id": "p1", "name": "Home", "revision": 9, "power": None, "devices": []}
+    plan["power"] = "junk"
+    assert view.power_view(plan)["power"] is None
+    assert view.power_view({"id": "p", "levels": []}) == {"id": "p", "name": "", "revision": 0, "power": None,
+                                                          "devices": []}
+
+
+def test_power_payload_is_the_panels_payload():
+    """As the panel's powerPayload: the bound power roles only (not `state`), inverter and controllable; no entry for a
+    device block whose device is gone; nothing for devices outside the schematic."""
+    assert view.power_payload_devices(_power_plan()) == {
+        "inv": {"power_in": "sensor.inv_in", "power_out": "sensor.inv_out", "control": "switch.inv",
+                "inverter": True, "controllable": False},
+        "pc": {"power": "sensor.pc", "control": "switch.pc", "inverter": False, "controllable": True},
+    }
+    plan = _power_plan()
+    del plan["power"]
+    assert view.power_payload_devices(plan) == {}
+
+
+@pytest.mark.parametrize("props,inverter,controllable", [
+    # equipment: by its flags (isInverter / isControllable read them as JavaScript's !!flag)
+    ({"kind": "equipment"}, False, False),
+    ({"kind": "equipment", "inverter": True, "controllable": True}, True, True),
+    ({"kind": "equipment", "inverter": False, "controllable": False}, False, False),
+    ({"kind": "equipment", "inverter": 1, "controllable": "yes"}, True, True),
+    ({"kind": "equipment", "inverter": 0, "controllable": ""}, False, False),
+    ({"kind": "equipment", "inverter": None, "controllable": float("nan")}, False, False),
+    ({"kind": "equipment", "inverter": [], "controllable": {}}, True, True),
+    # any other kind: never an inverter, always controllable (whatever its props say)
+    ({"kind": "socket", "inverter": True, "controllable": False}, False, True),
+    ({"kind": "ceiling_light"}, False, True),
+    ({"kind": "wall_switch"}, False, True),
+    ({}, False, True),
+], ids=repr)
+def test_power_payload_flags_per_kind(props, inverter, controllable):
+    d = _device("d", "none", props=props, bindings={"power": "sensor.d", "power_in": "", "voltage": 5})
+    plan = {"id": "p", "levels": [{"devices": [d]}],
+            "power": {"blocks": [{"id": "b", "kind": "device", "deviceId": "d"}], "wires": []}}
+    assert view.power_payload_devices(plan) == {"d": {"power": "sensor.d", "inverter": inverter,
+                                                      "controllable": controllable}}
+
+
+def test_power_payload_skips_junk_blocks():
+    plan = _power_plan()
+    plan["power"]["blocks"] += ["junk", {"id": "j", "kind": "device", "deviceId": {"x": 1}},
+                                {"id": "k", "kind": "grid", "deviceId": "lamp"}]
+    assert set(view.power_payload_devices(plan)) == {"inv", "pc"}
+    assert [d["id"] for d in view.power_view(plan)["devices"]] == ["pc", "inv"]
+
+
+def test_an_inverter_off_the_plan_is_evaluated_as_in_the_panel():
+    """Review Focus 4 (server): its power_in / power_out are read, its BAT port exists (the battery wire is valid) and
+    its loss is computed, exactly as for the panel's payload."""
+    plan = _power_plan()
+    states = _states(sensor__grid=500, sensor__inv_in=500, sensor__inv_out=400, sensor__bat=60, sensor__pc=400,
+                     switch__inv="on", switch__pc="on")
+    panel = {"inv": {"inverter": True, "controllable": False, "power_in": "sensor.inv_in",
+                     "power_out": "sensor.inv_out", "control": "switch.inv"},
+             "pc": {"inverter": False, "controllable": True, "power": "sensor.pc", "control": "switch.pc"}}
+    frame = power.evaluate(plan["power"], view.power_payload_devices(plan), states.get, {})
+    assert frame == power.evaluate(plan["power"], panel, states.get, {})
+    assert frame["blocks"]["bi"] == {"power_in": 500.0, "power_out": 400.0, "switch": "on", "loss": 40.0}
+    assert frame["wires"]["w3"] == {"power": 60.0, "state": "live"}
+    assert frame["blocks"]["bx"]["missing"] is True
+
+
+class Recorder:
+    """The handler's side of a power view subscription: the events sent, and the hub's entities at every retrack."""
+
+    def __init__(self, hub) -> None:
+        self.hub = hub
+        self.events: list[dict] = []
+        self.tracks: list[set] = []
+
+    def send(self, event: dict) -> None:
+        self.events.append(event)
+
+    def retrack(self) -> None:
+        self.tracks.append(self.hub.entity_ids())
+
+
+def _power_sub(store, plan_id="p1"):
+    states = _states(sensor__grid=500, sensor__pc=120)
+    hub = power.PowerHub(states.get)
+    rec = Recorder(hub)
+    unsub = view.subscribe_power_view(store, hub, plan_id, rec.send, rec.retrack)
+    return hub, rec, unsub, states
+
+
+PLAN_ENTITIES = {"sensor.grid", "sensor.inv_in", "sensor.inv_out", "switch.inv", "sensor.pc", "switch.pc", "sensor.bat"}
+
+
+def test_power_view_subscription_sends_view_and_first_frame_together():
+    plan = _power_plan()
+    store = FakeStore({"p1": plan})
+    hub, rec, _unsub, states = _power_sub(store)
+    assert rec.events == [{"view": view.power_view(plan),
+                           "frame": power.evaluate(plan["power"], view.power_payload_devices(plan), states.get, {})}]
+    assert rec.events[0]["frame"]["wires"]["w1"]["power"] == 500.0
+    assert hub.entity_ids() == PLAN_ENTITIES and rec.tracks == [PLAN_ENTITIES]
+    assert len(store.listeners) == 1
+
+
+def test_power_view_subscription_state_change_sends_a_frame_alone():
+    store = FakeStore({"p1": _power_plan()})
+    hub, rec, _unsub, states = _power_sub(store)
+    states["sensor.pc"] = ("130", {})
+    hub.handle_state("sensor.pc")
+    assert len(rec.events) == 2 and set(rec.events[1]) == {"frame"}
+    assert rec.events[1]["frame"]["blocks"]["bp"]["power"] == 130.0
+    hub.handle_state("sensor.unrelated")
+    assert len(rec.events) == 2 and len(rec.tracks) == 1  # frames do not retrack
+
+
+def test_power_view_subscription_a_save_replaces_the_hub_subscription():
+    """Review Focus 2: the old hub subscription is released, one event with the new view and its frame, retracked."""
+    plan = _power_plan()
+    store = FakeStore({"p1": plan})
+    hub, rec, _unsub, states = _power_sub(store)
+    saved = copy.deepcopy(plan)
+    saved["revision"] = 10
+    saved["power"] = {"blocks": [{"id": "g2", "kind": "grid", "power": "sensor.grid2"},
+                                 {"id": "bp", "kind": "device", "deviceId": "pc"}],
+                      "wires": [{"id": "w", "from": {"block": "g2", "port": "OUT"},
+                                 "to": {"block": "bp", "port": "IN"}}]}
+    store.plans["p1"] = saved
+    states["sensor.grid2"] = ("700", {})
+    store.fire("p1")
+    assert len(rec.events) == 2 and set(rec.events[1]) == {"view", "frame"}
+    assert rec.events[1]["view"] == view.power_view(saved) and rec.events[1]["view"]["revision"] == 10
+    assert rec.events[1]["frame"]["wires"]["w"]["power"] == 700.0
+    assert hub.entity_ids() == {"sensor.grid2", "sensor.pc", "switch.pc"}
+    assert rec.tracks[-1] == {"sensor.grid2", "sensor.pc", "switch.pc"} and len(rec.tracks) == 2
+    states["sensor.grid"] = ("900", {})
+    hub.handle_state("sensor.grid")  # only the old schematic read it
+    assert len(rec.events) == 2
+    # a save of another plan does not concern a pinned subscription
+    store.plans["p2"] = _power_plan()
+    store.fire("p2")
+    assert len(rec.events) == 2 and len(rec.tracks) == 2
+
+
+def test_power_view_subscription_a_delete_gives_no_view():
+    store = FakeStore({"p1": _power_plan()})
+    hub, rec, _unsub, _states_ = _power_sub(store)
+    del store.plans["p1"]
+    store.fire("p1")
+    assert rec.events[-1] == {"view": None, "frame": None}
+    assert hub.entity_ids() == set() and rec.tracks[-1] == set()
+    store.plans["p1"] = _power_plan()  # it appears again
+    store.fire("p1")
+    assert rec.events[-1]["view"]["id"] == "p1" and rec.events[-1]["frame"] is not None
+    assert hub.entity_ids() == PLAN_ENTITIES
+
+
+def test_power_view_subscription_without_a_schematic_holds_no_hub_subscription():
+    plan = _power_plan()
+    del plan["power"]
+    store = FakeStore({"p1": plan})
+    hub, rec, _unsub, _states_ = _power_sub(store)
+    assert rec.events == [{"view": view.power_view(plan), "frame": None}]
+    assert hub.entity_ids() == set() and rec.tracks == []  # nothing changed: no retrack
+
+
+def test_power_view_subscription_follows_the_first_plan():
+    store = FakeStore({})
+    hub, rec, _unsub, _states_ = _power_sub(store, plan_id=None)
+    assert rec.events == [{"view": None, "frame": None}]
+    store.plans["a"] = {**_power_plan(), "id": "a"}
+    store.fire("a")
+    assert rec.events[-1]["view"]["id"] == "a" and rec.events[-1]["frame"] is not None
+    plan_b = _power_plan()
+    del plan_b["power"]
+    store.plans = {"b": {**plan_b, "id": "b"}, **store.plans}
+    store.fire("b")  # another plan is now the first one
+    assert rec.events[-1] == {"view": view.power_view(store.plans["b"]), "frame": None}
+    assert hub.entity_ids() == set() and rec.tracks[-1] == set()
+
+
+def test_power_view_unsubscribe_releases_everything():
+    """Review Focus 3: no hub subscription, no store listener, no tracked entity behind."""
+    store = FakeStore({"p1": _power_plan()})
+    hub, rec, unsub, states = _power_sub(store)
+    unsub()
+    assert store.listeners == [] and hub.entity_ids() == set() and rec.tracks[-1] == set()
+    states["sensor.pc"] = ("130", {})
+    hub.handle_state("sensor.pc")
+    store.fire("p1")
+    assert len(rec.events) == 1
+
+
+def test_power_view_a_first_event_that_fails_leaves_nothing_behind():
+    store = FakeStore({"p1": _power_plan()})
+    hub = power.PowerHub(_states(sensor__grid=500).get)
+    tracks = []
+
+    def boom(_event):
+        raise RuntimeError("send failed")
+
+    with pytest.raises(RuntimeError):
+        view.subscribe_power_view(store, hub, "p1", boom, lambda: tracks.append(hub.entity_ids()))
+    assert store.listeners == [] and hub.entity_ids() == set() and tracks[-1] == set()
+
+    store.get = lambda pid: (_ for _ in ()).throw(RuntimeError("get failed"))
+    with pytest.raises(RuntimeError):
+        view.subscribe_power_view(store, hub, "p1", lambda _e: None, lambda: None)
+    assert store.listeners == [] and hub.entity_ids() == set()

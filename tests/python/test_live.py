@@ -1459,6 +1459,7 @@ OPEN_TO_ALL = [
     ("plan_studio/info", {}),
     ("plan_studio/view/plans", {}),
     ("plan_studio/view/subscribe", {"plan_id": "p1"}),
+    ("plan_studio/view/power/subscribe", {"plan_id": "p1"}),
     ("plan_studio/containers/subscribe", {"plan_id": "p1"}),
     ("plan_studio/rules/subscribe", {"plan_id": "p1"}),
     ("plan_studio/virtual/subscribe", {"plan_id": "p1"}),
@@ -1507,8 +1508,126 @@ def test_a_non_admin_user_is_answered_by_the_open_commands(env, command, msg):
                 assert body["plan"]["id"] == "p1" and "power" not in body and "power" not in body["plan"]
         if command == "plan_studio/view/subscribe":
             assert [o for o in out if o[0] == "message" and o[1]["plan"]["id"] == "p1"]  # the first frame
+        if command == "plan_studio/view/power/subscribe":  # the first event: the saved plan has no schematic
+            assert [o for o in out if o[0] == "message"] == [("message", {
+                "version": "9.8.7", "view": {"id": "p1", "name": "P", "revision": 1, "power": None, "devices": []},
+                "frame": None})]
 
     asyncio.run(go())
+
+
+class PlanStore:
+    """The plan store of the view subscriptions: list / get / subscribe, `fire` stands for a save or delete."""
+
+    def __init__(self, plans: dict) -> None:
+        self.plans = plans
+        self.listeners = []
+
+    def list(self):
+        return [{"id": k, "name": v.get("name", ""), "revision": v.get("revision", 0)} for k, v in self.plans.items()]
+
+    def get(self, pid):
+        return self.plans.get(pid)
+
+    def subscribe(self, cb):
+        self.listeners.append(cb)
+        return lambda: self.listeners.remove(cb)
+
+    def fire(self, pid):
+        for cb in list(self.listeners):
+            cb(pid)
+
+
+def _power_view_plan(grid="sensor.grid_w", revision=1):
+    """A saved plan whose schematic is a grid feeding a socket that is not on the plan."""
+    pc = {"id": "pc", "name": "PC", "placement": {"mode": "none"}, "props": {"kind": "socket"},
+          "bindings": {"power": "sensor.pc_w", "control": "switch.pc"}}
+    return {"id": "p1", "name": "Home", "revision": revision, "levels": [{"id": "l", "devices": [pc]}], "rules": [],
+            "power": {"blocks": [{"id": "g", "kind": "grid", "power": grid},
+                                 {"id": "b", "kind": "device", "deviceId": "pc"}],
+                      "wires": [{"id": "w", "from": {"block": "g", "port": "OUT"},
+                                 "to": {"block": "b", "port": "IN"}}]}}
+
+
+async def _power_view_env(env, store):
+    hass = FakeHass()
+    live = await _start(env, hass)  # the runtime's own saved plans have no schematic: tracking shows the subscription
+    hass.data["plan_studio"].update(live=live, manifest_version="9.8.7", store=store)
+    hass.states.d.update({"sensor.grid_w": "500", "sensor.pc_w": "120", "switch.pc": "on", "sensor.grid2": "700"})
+    out = []
+    conn = types.SimpleNamespace(
+        user=types.SimpleNamespace(is_admin=False, id="u7"), subscriptions={},
+        send_result=lambda i, r=None: out.append(("result", i, r)),
+        send_error=lambda i, code, text: out.append(("error", i, code)),
+        send_message=lambda m: out.append(("event", m["id"], m["event"])))
+    return hass, live, conn, out
+
+
+def test_view_power_subscription_streams_the_saved_schematic(env):
+    """Review Focus 1-3 through the command: a non-admin gets the saved schematic's view and frames (a schematic in the
+    message is never read), a save replaces the hub subscription and the tracking follows, the end releases all."""
+    async def go():
+        store = PlanStore({"p1": _power_view_plan()})
+        hass, live, conn, out = await _power_view_env(env, store)
+        own = {"blocks": [{"id": "x", "kind": "grid", "power": "sensor.evil"}], "wires": []}
+        env.cmds["plan_studio/view/power/subscribe"](hass, conn, {
+            "id": 5, "type": "plan_studio/view/power/subscribe", "plan_id": "p1", "power": own,
+            "devices": {"x": {"power": "sensor.evil"}}})
+        assert out[0] == ("result", 5, None)
+        (_, i, first), = out[1:]
+        assert i == 5 and set(first) == {"version", "view", "frame"} and first["version"] == "9.8.7"
+        assert first["view"]["power"] == _power_view_plan()["power"]
+        assert [d["id"] for d in first["view"]["devices"]] == ["pc"]
+        assert first["frame"]["wires"]["w"] == {"power": 500.0, "state": "live"}
+        assert first["frame"]["blocks"]["b"] == {"power": 120.0, "switch": "on"}
+        assert live.power.entity_ids() == {"sensor.grid_w", "sensor.pc_w", "switch.pc"}
+        assert {"sensor.grid_w", "sensor.pc_w", "switch.pc"} <= set(env.tracked[-1]["ids"])
+        assert "sensor.evil" not in env.tracked[-1]["ids"] and len(store.listeners) == 1
+
+        hass.states.d["sensor.grid_w"] = "650"  # a state change: a frame alone
+        env.tracked[-1]["cb"](_ev("sensor.grid_w", hass.states.get("sensor.grid_w")))
+        assert out[-1][2] == {"version": "9.8.7", "frame": out[-1][2]["frame"]}
+        assert out[-1][2]["frame"]["wires"]["w"]["power"] == 650.0
+
+        store.plans["p1"] = _power_view_plan(grid="sensor.grid2", revision=2)  # the admin saves a changed schematic
+        store.fire("p1")
+        event = out[-1][2]
+        assert set(event) == {"version", "view", "frame"} and event["view"]["revision"] == 2
+        assert event["frame"]["wires"]["w"]["power"] == 700.0
+        assert live.power.entity_ids() == {"sensor.grid2", "sensor.pc_w", "switch.pc"}
+        assert "sensor.grid2" in env.tracked[-1]["ids"] and "sensor.grid_w" not in env.tracked[-1]["ids"]
+
+        n = len(out)
+        conn.subscriptions[5]()  # unsubscribe / connection close
+        assert live.power.entity_ids() == set() and store.listeners == []
+        assert not {"sensor.grid2", "sensor.pc_w", "switch.pc"} & set(env.tracked[-1]["ids"])
+        store.fire("p1")
+        assert len(out) == n
+
+    asyncio.run(go())
+
+
+def test_view_power_subscription_takes_only_a_plan_id(env):
+    """Review Focus 1: the command's schema has no room for a schematic or devices of the client's own."""
+    import voluptuous as vol
+    schema = vol.Schema(env.schemas["plan_studio/view/power/subscribe"])
+    schema({"type": "plan_studio/view/power/subscribe"})
+    schema({"type": "plan_studio/view/power/subscribe", "plan_id": "p1"})
+    for extra in ({"power": {"blocks": [], "wires": []}}, {"devices": {}}):
+        with pytest.raises(vol.Invalid):
+            schema({"type": "plan_studio/view/power/subscribe", "plan_id": "p1", **extra})
+
+
+def test_view_power_subscription_without_a_live_runtime(env):
+    hass = FakeHass()
+    store = PlanStore({"p1": _power_view_plan()})
+    hass.data["plan_studio"].update(manifest_version="9.8.7", store=store)
+    out = []
+    conn = types.SimpleNamespace(user=USER, subscriptions={}, send_result=lambda *a: out.append(("result",) + a),
+                                 send_error=lambda i, code, text: out.append(("error", i, code)),
+                                 send_message=lambda m: out.append(("event", m)))
+    env.cmds["plan_studio/view/power/subscribe"](hass, conn, {"id": 2, "plan_id": "p1"})
+    assert out == [("error", 2, "not_loaded")] and conn.subscriptions == {} and store.listeners == []
 
 
 def _ev(eid, new, old=None):

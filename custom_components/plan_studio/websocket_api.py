@@ -15,7 +15,7 @@ from .const import DOMAIN
 from .live import CommandError
 from .power import POSITIONS
 from .repo import RevisionConflict, validate_revision
-from .view import plan_summaries, subscribe_view
+from .view import plan_summaries, subscribe_power_view, subscribe_view
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,6 +51,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_readings_get)
     websocket_api.async_register_command(hass, ws_view_plans)
     websocket_api.async_register_command(hass, ws_view_subscribe)
+    websocket_api.async_register_command(hass, ws_view_power_subscribe)
     websocket_api.async_register_command(hass, ws_device_command)
     websocket_api.async_register_command(hass, ws_rule_press)
 
@@ -304,6 +305,35 @@ def ws_view_subscribe(hass, connection, msg):
 
     connection.send_result(msg["id"])
     connection.subscriptions[msg["id"]] = subscribe_view(_store(hass), msg.get("plan_id"), forward)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "plan_studio/view/power/subscribe", vol.Optional("plan_id"): str}
+)
+@callback
+def ws_view_power_subscribe(hass, connection, msg):
+    """Stream the live power view of a saved plan for the power card: every event has the manifest `version` and
+    `view` (the power view or null) and / or `frame` (a full power frame or null): {version, view, frame} first and
+    after every save / delete that concerns it, {version, frame} on every new frame between them. Without plan_id it
+    follows the first plan of the store. Open to every user: it takes only a plan id and evaluates only the SAVED
+    schematic (`power/subscribe` evaluates a client's draft and stays admin-only).
+
+    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    """
+    live = _live(hass)
+    if live is None:
+        connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
+        return
+    version = hass.data[DOMAIN]["manifest_version"]
+
+    @callback
+    def forward(event: dict) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], {"version": version, **event}))
+
+    connection.send_result(msg["id"])
+    connection.subscriptions[msg["id"]] = subscribe_power_view(
+        _store(hass), live.power, msg.get("plan_id"), forward, live.retrack
+    )
 
 
 @websocket_api.websocket_command(
