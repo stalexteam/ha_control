@@ -38,8 +38,8 @@
 
     const panel = document.getElementById('panel');
     // scene=<name>: seed an in-memory store from SCENES (localStorage stays untouched); card=modes defaults to scene=modes,
-    // card=rules to scene=rules.
-    const cardScene = { modes: 'modes', rules: 'rules' }[params.get('card')] ?? '';
+    // card=rules to scene=rules, card=power to scene=power.
+    const cardScene = { modes: 'modes', rules: 'rules', power: 'power' }[params.get('card')] ?? '';
     const scene = SCENES[params.get('scene') ?? cardScene];
     const plans = scene ? Object.fromEntries(scene.plans.map(p => [p.id, p])) : null;
     const step = params.get('step'), select = params.get('select');
@@ -56,9 +56,9 @@
       } : {}),
     };
 
-    if (['plan', 'modes', 'rules'].includes(params.get('card'))) {
+    if (['plan', 'modes', 'rules', 'power'].includes(params.get('card'))) {
       // card=plan: the Plan dashboard card, card=modes: the Modes and switches card, card=rules: the Rules card (zone=,
-      // only=problems) (with scene=, dark=; title=, editor=1, update=<version>), no panel.
+      // only=problems), card=power: the Power card (with scene=, dark=; title=, editor=1, update=<version>, width=<px>), no panel.
       panel.remove();
       const { mountCardHarness } = await import('./card-harness.ts');
       mountCardHarness(createMockHass(mockOptions), dark, params);

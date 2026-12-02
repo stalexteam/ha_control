@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing, type CSSResultGroup, type TemplateResult } from 'lit';
 import { viewPlans, type HassLike } from '../api';
 import type { Id } from '../model/types';
+import { ViewFeed } from '../live/view-feed';
 import { messageOf } from '../errors';
 import { t } from '../i18n';
 
@@ -108,5 +109,33 @@ export abstract class CardEditor extends LitElement {
       <label>${t('card.editor.title')}
         <input type="text" .value=${title} @input=${this.onTitle} />
       </label>`;
+  }
+}
+
+/**
+ * A card editor that also reads the view of the configured plan (`plan_studio/view/subscribe`; `viewFeed`), watched
+ * while the editor is attached and has a hass; another connection starts it anew.
+ */
+export abstract class PlanViewEditor extends CardEditor {
+  readonly viewFeed = new ViewFeed(this, () => this.hass?.connection);
+  /** The connection the view is watched on: another one starts it anew. */
+  private watchedOn: HassLike['connection'] | null = null;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.requestUpdate();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.viewFeed.watch(undefined);
+    this.watchedOn = null;
+  }
+
+  protected willUpdate(): void {
+    const conn = this.isConnected ? this.hass?.connection ?? null : null;
+    if (conn !== this.watchedOn) this.viewFeed.watch(undefined);
+    this.watchedOn = conn;
+    this.viewFeed.watch(conn ? this.plan || null : undefined);
   }
 }

@@ -1,8 +1,6 @@
 import { html, nothing, type TemplateResult } from 'lit';
-import type { HassLike } from '../api';
-import { ViewFeed } from '../live/view-feed';
 import { t } from '../i18n';
-import { CardEditor } from './card-editor';
+import { PlanViewEditor } from './card-editor';
 import { NO_ZONE, configZone, onlyProblems, planZones } from './rules-card';
 
 /**
@@ -12,29 +10,7 @@ import { NO_ZONE, configZone, onlyProblems, planZones } from './rules-card';
  * from the view of the configured plan (`plan_studio/view/subscribe`), watched while the editor is attached and has a
  * hass.
  */
-export class PlanStudioRulesCardEditor extends CardEditor {
-  readonly viewFeed = new ViewFeed(this, () => this.hass?.connection);
-  /** The connection the view is watched on: another one starts it anew. */
-  private watchedOn: HassLike['connection'] | null = null;
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.requestUpdate();
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.viewFeed.watch(undefined);
-    this.watchedOn = null;
-  }
-
-  protected willUpdate(): void {
-    const conn = this.isConnected ? this.hass?.connection ?? null : null;
-    if (conn !== this.watchedOn) this.viewFeed.watch(undefined);
-    this.watchedOn = conn;
-    this.viewFeed.watch(conn ? this.plan || null : undefined);
-  }
-
+export class PlanStudioRulesCardEditor extends PlanViewEditor {
   /** The zone select shows the configured zone once its options are there (they change with the view). */
   protected updated(): void {
     super.updated();

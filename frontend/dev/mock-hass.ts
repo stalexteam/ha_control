@@ -4,6 +4,7 @@ import type { Plan } from '../src/model/types';
 import type { PowerFrame } from '../src/model/power';
 import type { RuleTrace } from '../src/live/rules-feed';
 import type { ViewDevice, ViewPlan, ViewRule } from '../src/live/view-feed';
+import type { PowerView } from '../src/live/power-view-feed';
 import { DEMO_REGISTRY, DEMO_SERVICES, DEMO_STATES } from './demo-ha';
 
 /** localStorage key holding { plans: { [id]: Plan } } — same shape as the HA Store data. */
@@ -69,6 +70,16 @@ function cardView(plan: Plan): ViewPlan {
   });
 }
 
+/**
+ * The server's `view.power_view` of a stored plan: the saved schematic (null without one) and the stored devices its
+ * device blocks refer to, on the plan or not.
+ */
+function powerCardView(plan: Plan): PowerView {
+  const ids = new Set((plan.power?.blocks ?? []).flatMap(b => (b.kind === 'device' ? [b.deviceId] : [])));
+  const devices = plan.levels.flatMap(l => l.devices ?? []).filter(d => ids.has(d.id));
+  return structuredClone({ id: plan.id, name: plan.name, revision: plan.revision, power: plan.power ?? null, devices });
+}
+
 /** Every input container of a stored plan as error, not configured (the mock has no runtime). */
 function notConfiguredStates(plan: Plan | undefined): Record<string, ContainerState> {
   const out: Record<string, ContainerState> = {};
@@ -92,7 +103,9 @@ function notConfiguredStates(plan: Plan | undefined): Record<string, ContainerSt
  * `plan_studio/power/set_position` resolves `{}`; `plan_studio/info` answers `serverVersion` and `plan_studio/readings/get` answers `readings` (unknown command without them). Other subscriptions are unknown.
  * Dashboard cards: `plan_studio/view/subscribe` answers once with the card view of the given (or the first) stored plan, null
  * when there is none, and the version `serverVersion` or else the bundle's own; `plan_studio/view/plans` lists the stored
- * plans; `plan_studio/device/command` and `plan_studio/rule/press` resolve `{}` (no state changes).
+ * plans; `plan_studio/view/power/subscribe` answers once with the power view of the given (or the first) stored plan
+ * (null when there is none) and `powerFrame` (an empty frame by default; null without a schematic);
+ * `plan_studio/device/command` and `plan_studio/rule/press` resolve `{}` (no state changes).
  * With `demo` it also has live states and answers the entity, device and area registry commands with a small
  * sample (dev harness); without it those commands are unknown, so tests bring their own HA data.
  */
@@ -182,6 +195,14 @@ export function createMockHass(
           const plans = Object.values(read(storage).plans);
           const plan = typeof msg.plan_id === 'string' ? plans.find(p => p.id === msg.plan_id) : plans[0];
           first = { plan: plan ? cardView(plan) : null, version: opts.serverVersion ?? BUNDLE_VERSION };
+        } else if (msg.type === 'plan_studio/view/power/subscribe') {
+          const plans = Object.values(read(storage).plans);
+          const plan = typeof msg.plan_id === 'string' ? plans.find(p => p.id === msg.plan_id) : plans[0];
+          const view = plan ? powerCardView(plan) : null;
+          first = {
+            version: opts.serverVersion ?? BUNDLE_VERSION, view,
+            frame: view?.power ? structuredClone(opts.powerFrame ?? { wires: {}, blocks: {} }) : null,
+          };
         } else {
           return fail('unknown_command', `Unknown command ${String(msg.type)}`);
         }

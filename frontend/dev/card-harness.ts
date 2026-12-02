@@ -1,8 +1,9 @@
 /**
  * The dashboard card page of the dev harness: `?card=plan` the Plan card, `?card=modes` the Modes and switches card,
- * `?card=rules` the Rules card (with `zone=<id or none>` and `only=problems`), in a dashboard column (480 px) on Home
- * Assistant's default dashboard colours, fed by the mock connection (the scene's plan as a view frame, its live states,
- * containers, rules and virtual switches). `title=<text>` sets the card title; `editor=1` shows the card editor below it
+ * `?card=rules` the Rules card (with `zone=<id or none>` and `only=problems`), `?card=power` the Power card, in a
+ * dashboard column (480 px; `width=<px>` another) on Home Assistant's default dashboard colours, fed by the mock
+ * connection (the scene's plan as a view frame, its live states, containers, rules and virtual switches; its schematic
+ * and power frame as the power view). `title=<text>` sets the card title; `editor=1` shows the card editor below it
  * (its changes apply to the card). Entity dialogs are logged to the console.
  */
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
@@ -10,7 +11,7 @@ import '../src/cards/index';
 import type { HassLike } from '../src/api';
 
 /** The element of each `card=` value. */
-const TAGS = { plan: 'plan-studio-plan-card', modes: 'plan-studio-modes-card', rules: 'plan-studio-rules-card' } as const;
+const TAGS = { plan: 'plan-studio-plan-card', modes: 'plan-studio-modes-card', rules: 'plan-studio-rules-card', power: 'plan-studio-power-card' } as const;
 
 /** Home Assistant's default theme variables the card and the editor read. */
 const THEME: Record<'light' | 'dark', Record<string, string>> = {
@@ -50,13 +51,13 @@ export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearc
   body.style.background = 'var(--primary-background-color)';
   body.style.display = 'flow-root'; // the column's margin stays inside the body (no band of the page colour above it)
   const column = document.createElement('div');
-  column.style.cssText = 'width: 480px; margin: 16px; display: flex; flex-direction: column; gap: 16px; '
+  column.style.cssText = `width: ${Number(params.get('width')) || 480}px; margin: 16px; display: flex; flex-direction: column; gap: 16px; `
     + 'font: 14px Roboto, system-ui, sans-serif; color: var(--primary-text-color);';
   body.appendChild(column);
 
   const title = params.get('title'), zone = params.get('zone'), only = params.get('only');
   const which = params.get('card');
-  const tag = which === 'modes' || which === 'rules' ? TAGS[which] : TAGS.plan;
+  const tag = which === 'modes' || which === 'rules' || which === 'power' ? TAGS[which] : TAGS.plan;
   const config = { type: `custom:${tag}`, ...(title ? { title } : {}), ...(tag === TAGS.rules && zone ? { zone } : {}), ...(tag === TAGS.rules && only ? { only } : {}) };
   const card = document.createElement(tag);
   card.setConfig(config);

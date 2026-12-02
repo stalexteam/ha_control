@@ -27,7 +27,7 @@ export const lineStyles = css`
 `;
 
 /** The message while the view has no plan: loading until the first frame, then no plan (`planId` null) or not found. */
-export function noPlanMessage(feed: ViewFeed, planId: string | null): string {
+export function noPlanMessage(feed: Pick<ViewFeed, 'ready'>, planId: string | null): string {
   return t(!feed.ready ? 'card.loading' : planId === null ? 'card.noPlans' : 'card.notFound');
 }
 

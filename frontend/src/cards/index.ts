@@ -9,6 +9,8 @@ import { PlanStudioModesCard } from './modes-card';
 import { PlanStudioModesCardEditor } from './modes-card-editor';
 import { PlanStudioRulesCard } from './rules-card';
 import { PlanStudioRulesCardEditor } from './rules-card-editor';
+import { PlanStudioPowerCard } from './power-card';
+import { PlanStudioPowerCardEditor } from './power-card-editor';
 import { t } from '../i18n';
 
 /** An entry of Home Assistant's card picker; `type` is the element name (the YAML type without `custom:`). */
@@ -23,6 +25,8 @@ declare global {
     'plan-studio-modes-card-editor': PlanStudioModesCardEditor;
     'plan-studio-rules-card': PlanStudioRulesCard;
     'plan-studio-rules-card-editor': PlanStudioRulesCardEditor;
+    'plan-studio-power-card': PlanStudioPowerCard;
+    'plan-studio-power-card-editor': PlanStudioPowerCardEditor;
   }
 }
 
@@ -30,6 +34,7 @@ const CARDS: { type: string; card: CustomElementConstructor; editor: CustomEleme
   { type: 'plan-studio-plan-card', card: PlanStudioPlanCard, editor: PlanStudioPlanCardEditor, name: 'card.plan.name', description: 'card.plan.description' },
   { type: 'plan-studio-modes-card', card: PlanStudioModesCard, editor: PlanStudioModesCardEditor, name: 'card.modes.name', description: 'card.modes.description' },
   { type: 'plan-studio-rules-card', card: PlanStudioRulesCard, editor: PlanStudioRulesCardEditor, name: 'card.rules.name', description: 'card.rules.description' },
+  { type: 'plan-studio-power-card', card: PlanStudioPowerCard, editor: PlanStudioPowerCardEditor, name: 'card.power.name', description: 'card.power.description' },
 ];
 
 // A second copy of the bundle on the page (an old one still cached) neither redefines the elements nor lists them twice.

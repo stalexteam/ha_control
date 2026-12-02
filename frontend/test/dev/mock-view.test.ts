@@ -60,6 +60,24 @@ describe('mock hass: the dashboard card commands', () => {
     expect(await firstFrame(hass('9.9.9'), { type: 'plan_studio/view/subscribe' })).toMatchObject({ version: '9.9.9' });
   });
 
+  it('view/power/subscribe answers the saved schematic with the devices of its device blocks (also not on the plan) and the frame', async () => {
+    const p = plan('A', 'Home');
+    p.power = {
+      blocks: [{ id: 'g', kind: 'grid', x: 0, y: 0 }, { id: 'b', kind: 'device', x: 0, y: 100, deviceId: 'off' }, { id: 'gone', kind: 'device', x: 0, y: 200, deviceId: 'x' }],
+      wires: [],
+    };
+    const frame = { wires: {}, blocks: { g: { power: 5 } } };
+    const h = createMockHass({ storage: memoryStorage({ [STORAGE_KEY]: JSON.stringify({ plans: { A: p, B: plan('B', 'Cottage') } }) }), powerFrame: frame });
+    const first = await firstFrame(h, { type: 'plan_studio/view/power/subscribe' }) as { version: string; view: Record<string, unknown>; frame: unknown };
+    expect(first.version).toBe(__PLAN_STUDIO_VERSION__);
+    expect(first.view).toEqual({ id: 'A', name: 'Home', revision: 4, power: p.power, devices: [p.levels[0].devices![1]] });
+    expect(first.frame).toEqual(frame);
+    // a plan without a schematic: no frame; an unknown id: no view
+    expect(await firstFrame(h, { type: 'plan_studio/view/power/subscribe', plan_id: 'B' }))
+      .toEqual({ version: __PLAN_STUDIO_VERSION__, view: { id: 'B', name: 'Cottage', revision: 4, power: null, devices: [] }, frame: null });
+    expect(await firstFrame(h, { type: 'plan_studio/view/power/subscribe', plan_id: 'X' })).toEqual({ version: __PLAN_STUDIO_VERSION__, view: null, frame: null });
+  });
+
   it('device/command answers {}', async () => {
     expect(await hass().connection.sendMessagePromise({ type: 'plan_studio/device/command', plan_id: 'A', device_id: 'on', do: 'toggle' }))
       .toEqual({});

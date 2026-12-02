@@ -311,6 +311,9 @@ const en: Dict = {
   'card.editor.allZones': 'All',
   'card.editor.noZone': 'No zone',
   'card.editor.onlyProblems': 'Only problems',
+  'card.power.name': 'Plan Studio: power',
+  'card.power.description': 'The power schematic with live values: grid, inverter, battery, loads.',
+  'card.power.empty': 'No power schematic yet: draw one in Plan Studio',
 
   'save.dirty': 'Unsaved changes',
   'save.clean': 'No changes',

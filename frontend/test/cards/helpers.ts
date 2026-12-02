@@ -4,6 +4,7 @@ import type { HassLike } from '../../src/api';
 import type { PlanStudioPlanCard } from '../../src/cards/plan-card';
 import type { PlanStudioModesCard } from '../../src/cards/modes-card';
 import type { PlanStudioRulesCard } from '../../src/cards/rules-card';
+import type { PlanStudioPowerCard } from '../../src/cards/power-card';
 import type { ViewPlan, ViewSwitch } from '../../src/live/view-feed';
 import type { ModeRule } from '../../src/live/rule-mode';
 import { deviceDefaults, type Device, type DeviceKind, type DeviceProps, type Level } from '../../src/model/types';
@@ -16,6 +17,7 @@ export const CONTAINERS = 'plan_studio/containers/subscribe';
 export const RULES = 'plan_studio/rules/subscribe';
 export const VIRTUAL = 'plan_studio/virtual/subscribe';
 export const ENTITIES = 'subscribe_entities';
+export const POWER_VIEW = 'plan_studio/view/power/subscribe';
 export const NOT_READY = { code: 'unknown_command', message: 'Not ready' };
 
 /** One subscription made through the card connection: its type, message, options, callback and unsubscribe spy. */
@@ -115,6 +117,15 @@ export async function mountRulesCard(hass: HassLike | undefined, config: Record<
 export async function mountModesCard(hass: HassLike | undefined, config: Record<string, unknown> = {}): Promise<PlanStudioModesCard> {
   const el = document.createElement('plan-studio-modes-card');
   el.setConfig({ type: 'custom:plan-studio-modes-card', ...config });
+  if (hass) el.hass = hass;
+  document.body.appendChild(el);
+  await el.updateComplete;
+  return el;
+}
+
+export async function mountPowerCard(hass: HassLike | undefined, config: Record<string, unknown> = {}): Promise<PlanStudioPowerCard> {
+  const el = document.createElement('plan-studio-power-card');
+  el.setConfig({ type: 'custom:plan-studio-power-card', ...config });
   if (hass) el.hass = hass;
   document.body.appendChild(el);
   await el.updateComplete;
