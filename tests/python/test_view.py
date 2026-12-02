@@ -674,3 +674,12 @@ def test_the_power_view_of_a_damaged_plan_never_raises_and_the_damaged_part_give
         plan = {"id": "p1", "name": "N", "revision": 1, "power": power_, **damage}
         assert view.power_view(plan)["devices"] == [], name
         assert view.power_payload_devices(plan) == {}, name
+
+
+def test_a_damaged_level_does_not_hide_the_good_level_next_to_it():
+    pc = {"id": "pc", "props": {}, "bindings": {"power": "sensor.pc_w"}}
+    power_ = {"blocks": [{"id": "b", "kind": "device", "deviceId": "pc"}], "wires": []}
+    for bad in ("oops", [pc], {"devices": 7}, {"devices": ["pc", {"id": 3}]}, None):
+        plan = {"id": "p1", "power": power_, "levels": [bad, {"devices": [pc]}]}
+        assert [d["id"] for d in view.power_view(plan)["devices"]] == ["pc"]
+        assert view.power_payload_devices(plan)["pc"]["power"] == "sensor.pc_w"

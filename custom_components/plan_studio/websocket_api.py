@@ -228,7 +228,11 @@ def ws_containers_subscribe(hass, connection, msg):
     def attach(live):
         runtime = live.runtime
         unsub = runtime.subscribe(plan_id, forward)
-        forward(True, runtime.snapshot(plan_id))
+        try:
+            forward(True, runtime.snapshot(plan_id))
+        except Exception:
+            unsub()  # a first event that fails leaves no subscriber on the runtime
+            raise
         return unsub
 
     connection.send_result(msg["id"])
@@ -257,7 +261,11 @@ def ws_rules_subscribe(hass, connection, msg):
     def attach(live):
         engine = live.engine
         unsub = engine.subscribe(plan_id, forward)
-        forward(True, engine.snapshot(plan_id))
+        try:
+            forward(True, engine.snapshot(plan_id))
+        except Exception:
+            unsub()
+            raise
         return unsub
 
     connection.send_result(msg["id"])
@@ -287,7 +295,11 @@ def ws_virtual_subscribe(hass, connection, msg):
     def attach(live):
         virtual = live.virtual
         unsub = virtual.subscribe(plan_id, forward)
-        forward({"states": virtual.states(plan_id)})
+        try:
+            forward({"states": virtual.states(plan_id)})
+        except Exception:
+            unsub()
+            raise
         return unsub
 
     connection.send_result(msg["id"])
@@ -320,7 +332,11 @@ def ws_power_subscribe(hass, connection, msg):
 
     def attach(live):
         unsub = live.power.subscribe(msg["plan_id"], msg["power"], msg["devices"], forward)  # sends the first frame
-        live.retrack()
+        try:
+            live.retrack()
+        except Exception:
+            unsub()  # no hub subscription is left behind
+            raise
 
         @callback
         def unsubscribe() -> None:

@@ -4544,6 +4544,9 @@ async def _follow_env(env, command):
 def test_an_open_subscription_follows_the_runtime_across_a_reload(env, command):
     async def go():
         hass, a, b, conn, out = await _follow_env(env, command)
+        # B is told apart from A where the first event shows it
+        b.runtime.snapshot = lambda pid: {"from_b": {"state": "on"}}
+        b.virtual.states = lambda pid: {"sleep": "on"}
         subs = FOLLOW_COMMANDS[command]
         assert subs(a) and not subs(b)
         events = [o for o in out if o[0] == "event"]
@@ -4552,24 +4555,98 @@ def test_an_open_subscription_follows_the_runtime_across_a_reload(env, command):
         assert not subs(a) and a.power.entity_ids() == set()
         hass.data["plan_studio"]["live"] = b
         env.ws.attach_live(hass, b)
-        assert len([o for o in out if o[0] == "event"]) == 2  # the full first event again, from B
-        assert subs(b) and not subs(a)
-        if command == "plan_studio/view/power/subscribe":
+        events = [o for o in out if o[0] == "event"]
+        assert len(events) == 2 and subs(b) and not subs(a)
+        second = events[1][2]  # the full first event again, from B
+        if command == "plan_studio/containers/subscribe":
+            assert second == {"full": True, "containers": {"from_b": {"state": "on"}}}
+        elif command == "plan_studio/rules/subscribe":
+            assert second["full"] is True and set(second["rules"]) == {"r1"}
+        elif command == "plan_studio/virtual/subscribe":
+            assert second == {"states": {"sleep": "on"}}
+        elif command == "plan_studio/power/subscribe":
+            assert second["wires"]["w"]["power"] == 500.0
+        else:
+            assert set(second) == {"version", "view", "frame"} and second["frame"]["wires"]["w"]["power"] == 500.0
             assert b.power.entity_ids() == {"sensor.grid_w", "sensor.pc_w", "switch.pc"}
-        if command == "plan_studio/rules/subscribe":
-            n = len(out)
-            hass.states.d["binary_sensor.leak"] = "on"
-            b.engine.handle_state("binary_sensor.leak")
-            assert len(out) == n + 1 and out[-1][2]["full"] is False
-            a.engine.handle_state("binary_sensor.leak")
-            assert len(out) == n + 1
-        if command.startswith("plan_studio/power"):
-            n = len(out)
-            hass.states.d["sensor.grid_w"] = "900"
-            b.power.handle_state("sensor.grid_w")
-            assert len(out) == n + 1
-            a.power.handle_state("sensor.grid_w")
-            assert len(out) == n + 1
+        # a change in B reaches the client, a change in A does not
+        n = len(out)
+
+        def poke(live):
+            if command == "plan_studio/containers/subscribe":
+                live.runtime._notify("p1", False, {"c": {}})
+            elif command == "plan_studio/virtual/subscribe":
+                live.virtual._notify("p1")
+            elif command == "plan_studio/rules/subscribe":
+                hass.states.d["binary_sensor.leak"] = "on" if hass.states.d["binary_sensor.leak"] == "off" else "off"
+                live.engine.handle_state("binary_sensor.leak")
+            else:
+                hass.states.d["sensor.grid_w"] = str(int(hass.states.d["sensor.grid_w"]) + 100)
+                live.power.handle_state("sensor.grid_w")
+
+        poke(b)
+        assert len(out) == n + 1
+        poke(a)
+        assert len(out) == n + 1
+
+    asyncio.run(go())
+
+
+def test_a_failing_first_event_leaves_no_subscriber_on_the_command_path_and_the_attach_path(env):
+    async def go():
+        for command, obj, method in (("plan_studio/containers/subscribe", "runtime", "snapshot"),
+                                     ("plan_studio/rules/subscribe", "engine", "snapshot"),
+                                     ("plan_studio/virtual/subscribe", "virtual", "states")):
+            hass, a, b, conn, out = await _follow_env(env, command)
+            subs = FOLLOW_COMMANDS[command]
+
+            def boom(*args):
+                raise RuntimeError("first event boom")
+
+            setattr(getattr(a, obj), method, boom)  # command path: the first attach raises
+            conn.subscriptions.pop(5)()
+            assert not subs(a) and hass.data["plan_studio"]["followers"] == [], command
+            with pytest.raises(RuntimeError):
+                env.cmds[command](hass, conn, _follow_msg(command))
+            assert not subs(a) and hass.data["plan_studio"]["followers"] == [] and 5 not in conn.subscriptions, command
+            # attach path: a follower attached to B whose first event raises leaves nothing on B
+            setattr(getattr(a, obj), method, getattr(b, obj).__class__.__dict__[method].__get__(getattr(a, obj)))
+            env.cmds[command](hass, conn, _follow_msg(command))
+            env.ws.detach_live(hass)
+            setattr(getattr(b, obj), method, boom)
+            hass.data["plan_studio"]["live"] = b
+            env.ws.attach_live(hass, b)
+            assert not subs(b) and not subs(a), command
+
+    asyncio.run(go())
+
+
+def test_a_raising_retrack_leaves_no_hub_subscription(env):
+    async def go():
+        command = "plan_studio/power/subscribe"
+        hass, a, b, conn, out = await _follow_env(env, command)
+        conn.subscriptions.pop(5)()
+        a.retrack = lambda: (_ for _ in ()).throw(RuntimeError("retrack boom"))
+        with pytest.raises(RuntimeError):
+            env.cmds[command](hass, conn, _follow_msg(command))
+        assert a.power._subs == [] and hass.data["plan_studio"]["followers"] == []
+
+    asyncio.run(go())
+
+
+def test_an_unsubscribe_that_raises_in_detach_is_logged_and_the_others_still_detach(env, caplog):
+    async def go():
+        hass, a, b, conn, out = await _follow_env(env, "plan_studio/containers/subscribe")
+        env.cmds["plan_studio/rules/subscribe"](hass, conn, {"id": 6, "type": "plan_studio/rules/subscribe", "plan_id": "p1"})
+        first = hass.data["plan_studio"]["followers"][0]
+
+        def bad():
+            raise RuntimeError("unsub boom")
+
+        first.unsub = bad
+        env.ws.detach_live(hass)
+        assert "detaching a live subscription failed" in caplog.text
+        assert first.unsub is None and not a.engine._subs
 
     asyncio.run(go())
 
