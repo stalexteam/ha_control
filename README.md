@@ -53,6 +53,10 @@ Rules can also **announce**: say a text through a text-to-speech entity, play a 
 
 Plan Studio keeps track of the commands it sends: a device that does not confirm is commanded again, a device that switches back is corrected, and a rule shows an error when its target never follows.
 
+### Dashboard cards
+
+The **Plan** card puts the saved floor plan with its live states on any Home Assistant dashboard, for every user, with no setup: tap a light or a socket to switch it, long-press a device for its Home Assistant dialog. For the automations a tap is a person switching the device; it never changes a mode.
+
 ## Requirements
 
 - Home Assistant 2026.11 or newer.

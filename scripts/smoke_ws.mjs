@@ -90,6 +90,7 @@ async function run() {
   const manifestVersion = JSON.parse(local("manifest.json")).version;
   if (info.version !== manifestVersion) fail(`info version ${info.version} != manifest ${manifestVersion}`);
   if (!local("frontend/plan-studio-panel.js").includes(`"${manifestVersion}"`)) fail(`bundle was not built for ${manifestVersion}`);
+  if (!local("frontend/plan-studio-cards.js").includes(`"${manifestVersion}"`)) fail(`cards bundle was not built for ${manifestVersion}`);
   const id = `smoke-${Date.now()}`;
   const level = { id: `${id}-l1`, name: "Level 1", kind: "floor", order: 0, nodes: [], walls: [], openings: [], zones: [] };
   const plan = { id, name: "Smoke", schemaVersion: 2, levels: [level] };
@@ -138,6 +139,22 @@ async function run() {
       [`${id}-w`]: { kind: "wall_switch", status: "ok" },
     },
   }, "first containers event");
+  // Dashboard cards: the read-only view of the saved plan and the device command.
+  const viewPlans = expectOk(await call({ type: "plan_studio/view/plans" }), "view plans").plans;
+  if (!Array.isArray(viewPlans) || !viewPlans.some((p) => p.id === id && p.name === "Smoke")) fail("view plans: the smoke plan is missing");
+  const viewSub = await call({ type: "plan_studio/view/subscribe", plan_id: id });
+  expectOk(viewSub, "view subscribe");
+  const view = await nextEvent(viewSub.id, "first view event");
+  eq(view?.version, manifestVersion, "view version");
+  eq(view?.plan?.id, id, "view plan id");
+  if ("power" in view.plan) fail("view: the power schematic must not be in the view");
+  eq(view.plan.levels?.[0]?.devices?.length, 2, "view devices");
+  same(view.plan.rules, [], "view rules");
+  expectOk(await call({ type: "unsubscribe_events", subscription: viewSub.id }), "view unsubscribe");
+  const cmd = await call({ type: "plan_studio/device/command", plan_id: id, device_id: "no-such-device", do: "toggle" });
+  if (cmd.success || cmd.error.code !== "not_found") fail("device command: expected not_found, got " + JSON.stringify(cmd));
+  const notAllowed = await call({ type: "plan_studio/device/command", plan_id: id, device_id: `${id}-w`, do: "toggle" });
+  if (notAllowed.success || notAllowed.error.code !== "not_allowed") fail("device command on a wall switch: expected not_allowed, got " + JSON.stringify(notAllowed));
   // Rules: the smoke plan has none, so the snapshot is a full frame with no rules.
   const rulesSub = await call({ type: "plan_studio/rules/subscribe", plan_id: id });
   expectOk(rulesSub, "rules subscribe");

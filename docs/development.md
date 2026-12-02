@@ -6,7 +6,7 @@
 npm install
 npm test            # unit tests
 npm run dev         # dev harness (sample HA states and registries for the Binding step)
-npm run build       # bundle to custom_components/plan_studio/frontend/
+npm run build       # both bundles to custom_components/plan_studio/frontend/ (plan-studio-panel.js, plan-studio-cards.js)
 ```
 
 Deploy to a live instance (builds, copies over ssh as root, restarts core). `PLAN_STUDIO_HOST` is required:
@@ -22,6 +22,8 @@ HA_URL=http://<HA_HOST>:8123 HA_TOKEN=... node scripts/smoke_ws.mjs
 ```
 
 Expected output: `SMOKE OK`.
+
+The dashboard cards are a second, self-contained bundle (`frontend/src/cards`, `vite.cards.config.ts`): it is loaded on every Home Assistant page, so it must not import the panel. The dev harness shows a card with `?card=plan` (plus the usual `scene` and `dark` parameters). A release commits both built bundles; bump the manifest version before building, because both bundles carry it.
 
 ## Acceptance checklist
 
