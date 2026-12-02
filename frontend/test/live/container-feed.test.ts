@@ -289,7 +289,7 @@ describe('ContainerFeed: connection loss', () => {
     expect(c.subs.map(s => s.unsub.mock.calls.length)).toEqual([0, 1, 0]);
   });
 
-  it('a failed resubscribe retries every 5 s and stops after 12 attempts', async () => {
+  it('a failed resubscribe retries every 5 s 12 times, then every 60 s while watched', async () => {
     vi.useFakeTimers();
     const h = host();
     const c = fakeConnection();
@@ -310,10 +310,21 @@ describe('ContainerFeed: connection loss', () => {
       expect(c.subs[1 + i].msg).toEqual(SUBSCRIBE);
       await c.settleNow();
     }
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // After the fast budget the retries go on slowly (a wall tablet must recover from a slow HA start).
+    await vi.advanceTimersByTimeAsync(60_000 - 1);
     expect(c.subs).toHaveLength(14);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.subs).toHaveLength(15);
+    expect(c.subs[14].msg).toEqual(SUBSCRIBE);
+    await c.settleNow();
+    for (let i = 0; i < 10; i++) { await vi.advanceTimersByTimeAsync(60_000); await c.settleNow(); }
+    expect(c.subs).toHaveLength(25);
     expect(feed.error).toBe('Not ready');
     expect(feed.ready).toBe(false);
+    // stop ends the slow retries
+    feed.stop();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(c.subs).toHaveLength(25);
   });
 
   it('a retry that succeeds clears the error and brings the outputs back', async () => {

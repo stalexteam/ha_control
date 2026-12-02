@@ -1,7 +1,13 @@
-import type { Id, Rule } from '../model/types';
+import type { Id } from '../model/types';
 import type { LiveBubble } from './device-live';
 import type { RuleTrace } from './rules-feed';
 import { t } from '../i18n';
+
+/**
+ * What the mode bubbles read of a rule: the structural subset of `Rule` the dashboard cards' view carries (the panel
+ * passes its full rules).
+ */
+export interface ModeRule { id: Id; enabled?: false; motionLight?: { light: Id; sensors: Id[] }; boiler?: { device: Id } }
 
 /**
  * The mode bubbles of one device: one per saved, enabled rule with a mode that controls the device and whose live
@@ -9,7 +15,7 @@ import { t } from '../i18n';
  * heating), else `auto: off`. A rule in manual, a Light motion control rule in auto without motion sensors (inert) and
  * a rule without a trace give none. No `key`; `id` = the rule: an unchanged bubble stays the same element across feed frames.
  */
-export function ruleModeBubbles(rules: Rule[], traceOf: (ruleId: Id) => RuleTrace | undefined, deviceId: Id): LiveBubble[] {
+export function ruleModeBubbles(rules: readonly ModeRule[], traceOf: (ruleId: Id) => RuleTrace | undefined, deviceId: Id): LiveBubble[] {
   const out: LiveBubble[] = [];
   for (const r of rules) {
     if (r.enabled === false) continue;

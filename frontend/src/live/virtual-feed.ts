@@ -3,7 +3,7 @@ import type { Id } from '../model/types';
 import { virtualEntity } from '../model/types';
 import { messageOf } from '../errors';
 import { t } from '../i18n';
-import { RETRY_MAX, RETRY_MS } from './rules-feed';
+import { RETRY_MAX, RETRY_MS, RETRY_SLOW_MS } from './rules-feed';
 
 type Unsubscribe = () => Promise<void>;
 type Connection = HassLike['connection'];
@@ -23,8 +23,8 @@ function release(unsub: Unsubscribe): void {
  * The states of the open plan's virtual switches, kept by the integration (`plan_studio/virtual/subscribe`; every event
  * is the whole map). They are not in `hass.states`: `merge` adds them as `virtual.<device id>` entries
  * (`{state, attributes: {}, last_changed}`) so the live look, the rule dialogs and the binding status read them like any
- * entity. The lifecycle is the rules feed's: `watch(planId)`, retries on a rejected subscription, forgotten at a
- * disconnect, subscribed again at `ready`.
+ * entity. The lifecycle is the rules feed's: `watch(planId)`, retries on a rejected subscription (fast, then slow while
+ * watched), forgotten at a disconnect, subscribed again at `ready`.
  */
 export class VirtualFeed {
   private planId: string | null = null;
@@ -153,12 +153,11 @@ export class VirtualFeed {
   }
 
   private scheduleRetry(): void {
-    if (this.retries >= RETRY_MAX) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.retries++;
       this.subscribe();
-    }, RETRY_MS);
+    }, this.retries < RETRY_MAX ? RETRY_MS : RETRY_SLOW_MS);
   }
 
   private cancelRetry(): void {

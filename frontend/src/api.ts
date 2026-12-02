@@ -84,6 +84,23 @@ export async function savePlan(
   }
 }
 
+/** The plans a dashboard card can show (every user may ask): id and name, in store order. */
+export async function viewPlans(conn: HassLike['connection']): Promise<{ id: Id; name: string }[]> {
+  const res = await conn.sendMessagePromise<{ plans: { id: Id; name: string }[] }>({ type: 'plan_studio/view/plans' });
+  return res.plans;
+}
+
+/**
+ * Switches a device of a saved plan as a person would (a dashboard card's tap): the server sends the call with the
+ * user's context. Rejects with Home Assistant's error object `{ code, message }` (not_loaded, not_ready, not_found,
+ * not_allowed, unavailable, failed).
+ */
+export async function deviceCommand(conn: HassLike['connection'], planId: Id, deviceId: Id, action: 'on' | 'off' | 'toggle'): Promise<void> {
+  await conn.sendMessagePromise<Record<string, never>>({
+    type: 'plan_studio/device/command', plan_id: planId, device_id: deviceId, do: action,
+  });
+}
+
 /** Deletes a stored plan (admin only on the server). */
 export async function deletePlan(hass: HassLike, id: Id): Promise<void> {
   await hass.connection.sendMessagePromise<Record<string, never>>({

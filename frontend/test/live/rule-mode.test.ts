@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ruleModeBubbles } from '../../src/live/rule-mode';
+import { ruleModeBubbles, type ModeRule } from '../../src/live/rule-mode';
 import type { RuleTrace } from '../../src/live/rules-feed';
 import type { Rule } from '../../src/model/types';
 
@@ -32,6 +32,16 @@ describe('ruleModeBubbles', () => {
     expect(ruleModeBubbles([boiler('b')], of({ b: bTrace('auto', 'waiting') }), 'B')).toEqual([{ text: 'auto: off', tone: 'mode', id: 'mode:b' }]);
     expect(ruleModeBubbles([boiler('b')], of({ b: bTrace('auto', null) }), 'B')).toEqual([{ text: 'auto: off', tone: 'mode', id: 'mode:b' }]);
     expect(ruleModeBubbles([boiler('b')], of({ b: bTrace('manual', null) }), 'B')).toEqual([]);
+  });
+  it('takes the view rule shape of the dashboard cards (id, enabled, motionLight light / sensors, boiler device)', () => {
+    const rules: ModeRule[] = [
+      { id: 'a', motionLight: { light: 'L', sensors: ['m'] } },
+      { id: 'b', boiler: { device: 'B' } },
+      { id: 'c', enabled: false, motionLight: { light: 'L', sensors: ['m'] } },
+    ];
+    const traces = of({ a: mlTrace('auto', true), b: bTrace('auto', 'heating'), c: mlTrace('auto', false) });
+    expect(ruleModeBubbles(rules, traces, 'L')).toEqual([{ text: 'auto: on', tone: 'mode', id: 'mode:a' }]);
+    expect(ruleModeBubbles(rules, traces, 'B')).toEqual([{ text: 'auto: on', tone: 'mode', id: 'mode:b' }]);
   });
   it('two rules on one device give two bubbles in rule order', () => {
     const r = ruleModeBubbles([ml('a'), ml('c')], of({ a: mlTrace('auto', false), c: mlTrace('auto', true) }), 'L');

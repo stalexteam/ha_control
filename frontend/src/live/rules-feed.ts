@@ -222,9 +222,13 @@ type Connection = HassLike['connection'];
 /** One subscription; once the feed moves on (`live` false) its messages and its late result are ignored. */
 interface Sub { live: boolean; unsub: Unsubscribe | null }
 
-/** A failed subscription is tried again every RETRY_MS, at most RETRY_MAX times, while the same plan is watched. */
+/**
+ * A failed subscription is tried again every RETRY_MS, RETRY_MAX times, then every RETRY_SLOW_MS for as long as the
+ * same plan is watched (a wall tablet must recover from a slow Home Assistant start without a page reload).
+ */
 export const RETRY_MS = 5000;
 export const RETRY_MAX = 12;
+export const RETRY_SLOW_MS = 60_000;
 
 /** Ends a subscription; a closed connection may reject the unsubscribe, which is harmless. */
 function release(unsub: Unsubscribe): void {
@@ -236,8 +240,8 @@ function release(unsub: Unsubscribe): void {
  * - `watch(planId)` subscribes for that plan and ends the previous subscription; the same id is a no-op.
  * - Every message re-renders the host.
  * - A connection without subscriptions sets `error`: the plan stays usable and the rules show no live state.
- * - A rejected subscription sets `error` and is tried again every RETRY_MS, at most RETRY_MAX times; a success
- *   clears the error.
+ * - A rejected subscription sets `error` and is tried again every RETRY_MS RETRY_MAX times, then every RETRY_SLOW_MS
+ *   while watched; a success clears the error.
  * - While a plan is watched the feed listens to the connection: `disconnected` forgets the traces at once (nothing
  *   looks live during an HA restart), `ready` subscribes again. The library is asked not to resubscribe by itself,
  *   so there is only ever one subscription.
@@ -361,12 +365,11 @@ export class RulesFeed {
   }
 
   private scheduleRetry(): void {
-    if (this.retries >= RETRY_MAX) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.retries++;
       this.subscribe();
-    }, RETRY_MS);
+    }, this.retries < RETRY_MAX ? RETRY_MS : RETRY_SLOW_MS);
   }
 
   private cancelRetry(): void {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { VirtualFeed } from '../../src/live/virtual-feed';
-import { RETRY_MAX, RETRY_MS } from '../../src/live/rules-feed';
+import { RETRY_MAX, RETRY_MS, RETRY_SLOW_MS } from '../../src/live/rules-feed';
 import type { HassLike } from '../../src/api';
 
 type Event = { states: Record<string, 'on' | 'off'> };
@@ -111,7 +111,7 @@ describe('VirtualFeed', () => {
     expect(feed.stateOf('v1')).toBe('off');
   });
 
-  it('a rejected subscription sets the error and is tried again, at most RETRY_MAX times', async () => {
+  it('a rejected subscription sets the error and is tried again every RETRY_MS, RETRY_MAX times in the fast window', async () => {
     vi.useFakeTimers();
     const c = fakeConnection({ code: 'unknown_command', message: 'Unknown command' });
     const h = host();
@@ -124,5 +124,27 @@ describe('VirtualFeed', () => {
     for (let i = 0; i < RETRY_MAX + 2; i++) { await vi.advanceTimersByTimeAsync(RETRY_MS); c.settle(); await vi.advanceTimersByTimeAsync(0); }
     expect(c.subs.length).toBe(RETRY_MAX + 1);
     feed.stop();
+  });
+
+  it('after RETRY_MAX fast retries a rejected subscription is retried every RETRY_SLOW_MS while watched', async () => {
+    vi.useFakeTimers();
+    const c = fakeConnection({ code: 'unknown_command', message: 'Unknown command' });
+    const feed = new VirtualFeed(host(), () => c.connection);
+    feed.watch('P1');
+    const settle = async () => { c.settle(); await vi.advanceTimersByTimeAsync(0); };
+    await settle();
+    for (let i = 0; i < RETRY_MAX; i++) { await vi.advanceTimersByTimeAsync(RETRY_MS); await settle(); }
+    expect(c.subs.length).toBe(RETRY_MAX + 1);
+    await vi.advanceTimersByTimeAsync(RETRY_SLOW_MS - 1);
+    expect(c.subs.length).toBe(RETRY_MAX + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.subs.length).toBe(RETRY_MAX + 2);
+    await settle();
+    await vi.advanceTimersByTimeAsync(RETRY_SLOW_MS);
+    expect(c.subs.length).toBe(RETRY_MAX + 3);
+    await settle();
+    feed.watch(null);
+    await vi.advanceTimersByTimeAsync(10 * RETRY_SLOW_MS);
+    expect(c.subs.length).toBe(RETRY_MAX + 3);
   });
 });

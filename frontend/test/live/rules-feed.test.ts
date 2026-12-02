@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { RulesFeed, notConfirmed, wordErrors, type RuleLast, type RuleTrace } from '../../src/live/rules-feed';
+import { RETRY_SLOW_MS, RulesFeed, notConfirmed, wordErrors, type RuleLast, type RuleTrace } from '../../src/live/rules-feed';
 import { t } from '../../src/i18n';
 import { RETRY_MAX, RETRY_MS } from '../../src/live/container-feed';
 import type { HassLike } from '../../src/api';
@@ -143,6 +143,28 @@ describe('RulesFeed', () => {
     await vi.advanceTimersByTimeAsync(RETRY_MS);
     expect(c.subs).toHaveLength(2);
     feed.stop();
+  });
+
+  it('after RETRY_MAX fast retries a rejected subscription is retried every RETRY_SLOW_MS while watched', async () => {
+    vi.useFakeTimers();
+    const c = fakeConnection({ code: 'unknown_command', message: 'Not ready' });
+    const feed = new RulesFeed(host(), () => c.connection);
+    feed.watch('P1');
+    await c.settleNow();
+    for (let i = 0; i < RETRY_MAX; i++) { await vi.advanceTimersByTimeAsync(RETRY_MS); await c.settleNow(); }
+    expect(c.subs).toHaveLength(1 + RETRY_MAX);
+    await vi.advanceTimersByTimeAsync(RETRY_SLOW_MS - 1);
+    expect(c.subs).toHaveLength(1 + RETRY_MAX);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.subs).toHaveLength(2 + RETRY_MAX);
+    expect(c.subs[1 + RETRY_MAX].msg).toEqual({ type: 'plan_studio/rules/subscribe', plan_id: 'P1' });
+    await c.settleNow();
+    await vi.advanceTimersByTimeAsync(RETRY_SLOW_MS);
+    expect(c.subs).toHaveLength(3 + RETRY_MAX);
+    await c.settleNow();
+    feed.stop();
+    await vi.advanceTimersByTimeAsync(10 * RETRY_SLOW_MS);
+    expect(c.subs).toHaveLength(3 + RETRY_MAX);
   });
 });
 

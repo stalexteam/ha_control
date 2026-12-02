@@ -264,6 +264,16 @@ const en: Dict = {
   'update.notice': 'Plan Studio was updated on the server ({version}). Reload the page to use it.',
   'update.reload': 'Reload',
 
+  // Dashboard cards
+  'card.plan.name': 'Plan Studio: plan',
+  'card.plan.description': 'The floor plan with the live state of its devices.',
+  'card.badConfig': 'Invalid card configuration: expected an object.',
+  'card.loading': 'Loading…',
+  'card.noPlans': 'No plan yet: create one in Plan Studio',
+  'card.notFound': 'Plan not found',
+  'card.empty': 'The plan is empty',
+  'card.updated': 'Plan Studio was updated: reload the page',
+
   'save.dirty': 'Unsaved changes',
   'save.clean': 'No changes',
   'save.saving': 'Saving…',

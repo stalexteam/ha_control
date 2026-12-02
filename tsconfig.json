@@ -12,5 +12,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["frontend/src", "frontend/test", "frontend/dev", "vite.config.ts", "vitest.config.ts"]
+  "include": ["frontend/src", "frontend/test", "frontend/dev", "vite.config.ts", "vite.cards.config.ts", "vitest.config.ts"]
 }
