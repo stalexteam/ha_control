@@ -32,10 +32,14 @@ export const confirmStyles = css`
 /**
  * The card's one confirmation dialog. `ask` opens it (a new question replaces the open one); the confirming button runs
  * the question's `run` once; Cancel, Esc and a click on the backdrop close it without running; `clear` closes it
- * silently (the card is detached). The host is re-rendered on every change.
+ * silently (the card is detached). The host is re-rendered on every change. A pointer click (`detail > 0`) counts only
+ * after a `pointerdown` on the dialog since it opened: on touch the tap that opened it makes its click later, over the
+ * modal, and that ghost click must neither close it nor confirm. Keyboard clicks and Esc always work.
  */
 export class ConfirmDialog {
   private current: ConfirmAsk | null = null;
+  /** A pointerdown landed on the dialog since it opened. */
+  private armed = false;
 
   constructor(private readonly host: { requestUpdate(): void }) {}
 
@@ -43,17 +47,25 @@ export class ConfirmDialog {
 
   ask(a: ConfirmAsk): void {
     this.current = a;
+    this.armed = false;
     this.host.requestUpdate();
   }
 
   /** Closes without running anything and without a render. */
   clear(): void {
     this.current = null;
+    this.armed = false;
   }
 
   private close(): void {
     this.current = null;
+    this.armed = false;
     this.host.requestUpdate();
+  }
+
+  /** Whether a click counts: a keyboard click always, a pointer click only after a pointerdown on the dialog. */
+  private counts(e: Event): boolean {
+    return (e as MouseEvent).detail === 0 || this.armed;
   }
 
   private confirm(a: ConfirmAsk): void {
@@ -80,12 +92,13 @@ export class ConfirmDialog {
     const a = this.current;
     if (!a) return nothing;
     return html`<dialog class="confirm" ${ref(this.shown)} @cancel=${() => this.close()}
-      @click=${(e: Event) => { if ((e.target as Element).localName === 'dialog') this.close(); }}>
+      @close=${() => this.close()} @pointerdown=${() => { this.armed = true; }}
+      @click=${(e: Event) => { if ((e.target as Element).localName === 'dialog' && this.counts(e)) this.close(); }}>
       <div class="box">
         <p class="text">${a.text}</p>${a.note ? html`<p class="note">${a.note}</p>` : nothing}
         <div class="buttons">
-          <button type="button" data-act="cancel" autofocus @click=${() => this.close()}>${t('card.confirm.cancel')}</button>
-          <button type="button" data-act="confirm" @click=${() => this.confirm(a)}>${a.action}</button>
+          <button type="button" data-act="cancel" autofocus @click=${(e: Event) => { if (this.counts(e)) this.close(); }}>${t('card.confirm.cancel')}</button>
+          <button type="button" data-act="confirm" @click=${(e: Event) => { if (this.counts(e)) this.confirm(a); }}>${a.action}</button>
         </div>
       </div></dialog>`;
   }

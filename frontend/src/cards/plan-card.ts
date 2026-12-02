@@ -409,7 +409,9 @@ export class PlanStudioPlanCard extends LitElement {
       this.send(d, 'toggle');
       return;
     }
-    const rule = this.viewFeed.plan?.rules.find(r => r.boiler?.device === d.id);
+    if (this.inFlight.has(d.id)) return; // a command is on its way: nothing to ask
+    const rule = this.viewFeed.plan?.rules.find(r => r.boiler?.device === d.id && r.button && r.enabled !== false
+      && this.rulesFeed.trace(r.id)?.boiler?.mode === 'auto');
     this.confirm.ask(switchAsk(d.name, raw, what => this.send(d, what), boilerAutoNote(rule, rule ? this.rulesFeed.trace(rule.id) : undefined)));
   }
 

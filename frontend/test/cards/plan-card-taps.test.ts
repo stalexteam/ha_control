@@ -81,7 +81,7 @@ describe('Plan card: taps', () => {
     expect(infos).toEqual([]);
   });
 
-  it('controllable equipment is switched; read-only equipment opens its switch entity', async () => {
+  it('controllable equipment without an on / off state toggles at once; read-only equipment opens its switch entity', async () => {
     const on = dev('eq', 'equipment', 1500, 1500, { control: 'switch.boiler', power: 'sensor.boiler_w' }, { controllable: true });
     const ro = dev('ro', 'equipment', 3000, 2500, { control: 'switch.pc', power: 'sensor.pc_w' });
     const { el, infos, commands } = await shown([on, ro]);
@@ -452,5 +452,67 @@ describe('Plan card: confirmation and background', () => {
     expect(cardPalette(false).background).toBe(`var(--ha-card-background, var(--card-background-color, ${paletteFor(false).background}))`);
     expect(cardPalette(true).background).toContain(paletteFor(true).background);
     expect(cardPalette(true).wall).toBe(paletteFor(true).wall);
+  });
+});
+
+describe('Plan card: confirmation details', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  const dialog = (el: HTMLElement) => q<HTMLElement>(el, 'dialog.confirm');
+  const BO = dev('bo', 'equipment', 3000, 1000, { control: 'switch.boiler' }, { controllable: true });
+  const FAN = dev('fan', 'exhaust_fan', 1500, 1500, { control: 'switch.fan' });
+  const WL = dev('wl', 'wall_light', 1000, 1000, { control: 'switch.wl' });
+  const rule = (id: string, over: Record<string, unknown>) => ({ id, boiler: { device: 'bo' }, button: true, ...over }) as unknown as ModeRule;
+
+  async function mount(rules: ModeRule[], traces: Record<string, unknown>, states: Record<string, unknown>) {
+    const pending: Pending[] = [];
+    const c = cardConnection(msg => new Promise((resolve, reject) => { pending.push({ msg, resolve, reject }); }));
+    const el = await mountCard(hassOf(c.connection, states));
+    c.last(VIEW).push(frame(viewPlan([roomLevel([BO, FAN, WL])], rules)));
+    await el.updateComplete;
+    await flush();
+    if (c.of(RULES).length) c.last(RULES).push({ full: true, rules: traces });
+    await el.updateComplete;
+    return { el, pending, commands: () => c.sent.filter(m => m.type === COMMAND) };
+  }
+
+  it('the note comes from the first rule that qualifies on all counts (a disabled rule before an enabled one in auto)', async () => {
+    const auto = { status: 'ok', boiler: { mode: 'auto' } };
+    const { el } = await mount([rule('r1', { enabled: false, name: 'Old' }), rule('r2', { name: 'New' })], { r1: auto, r2: auto }, { 'switch.boiler': st('on') });
+    tap(el, 3000, 1000);
+    await el.updateComplete;
+    expect(dialog(el)!.querySelector('.note')!.textContent).toBe('"New" is in auto: switching by hand makes it manual.');
+  });
+
+  it('controllable equipment with a state and an exhaust fan ask; a wall light toggles at once', async () => {
+    const { el, commands } = await mount([], {}, { 'switch.boiler': st('off'), 'switch.fan': st('on'), 'switch.wl': st('on') });
+    tap(el, 3000, 1000);
+    await el.updateComplete;
+    expect(dialog(el)!.querySelector('.text')!.textContent).toBe('Switch on bo?');
+    q<HTMLButtonElement>(el, 'button[data-act="cancel"]')!.click();
+    await el.updateComplete;
+    tap(el, 1500, 1500);
+    await el.updateComplete;
+    expect(dialog(el)!.querySelector('.text')!.textContent).toBe('Switch off fan?');
+    expect(commands()).toEqual([]);
+    q<HTMLButtonElement>(el, 'button[data-act="cancel"]')!.click();
+    await el.updateComplete;
+    tap(el, 1000, 1000);
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(commands().map(m => [m.device_id, m.do])).toEqual([['wl', 'toggle']]);
+  });
+
+  it('no question while a command for the device is in flight', async () => {
+    const { el, commands } = await mount([], {}, { 'switch.fan': st('on') });
+    tap(el, 1500, 1500);
+    await el.updateComplete;
+    q<HTMLButtonElement>(el, 'button[data-act="confirm"]')!.click();
+    await el.updateComplete;
+    expect(commands()).toHaveLength(1);
+    tap(el, 1500, 1500);
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(commands()).toHaveLength(1);
   });
 });
