@@ -43,6 +43,8 @@ def setup_module(monkeypatch):
     async def register_panel(hass, **kwargs) -> None:
         panels.append(kwargs)
 
+    ws_calls = []  # attach_live / detach_live / async_stop in call order
+
     class PlanStore:
         def __init__(self, hass) -> None:
             pass
@@ -53,14 +55,17 @@ def setup_module(monkeypatch):
     class LiveRuntime:
         stops: list = []  # the save flag of every async_stop
         stop_error: "Exception | None" = None
+        start_error: "Exception | None" = RuntimeError("runtime start failed")
 
         def __init__(self, hass, store) -> None:
             pass
 
         async def async_start(self) -> None:
-            raise RuntimeError("runtime start failed")
+            if LiveRuntime.start_error is not None:
+                raise LiveRuntime.start_error
 
         async def async_stop(self, save: bool = True) -> None:
+            ws_calls.append(("stop", save))
             LiveRuntime.stops.append(save)
             if LiveRuntime.stop_error is not None:
                 raise LiveRuntime.stop_error
@@ -82,7 +87,12 @@ def setup_module(monkeypatch):
         ),
         "homeassistant.config_entries": _module("homeassistant.config_entries", ConfigEntry=object),
         "homeassistant.core": _module("homeassistant.core", HomeAssistant=object),
-        f"{NAME}.websocket_api": _module(f"{NAME}.websocket_api", async_register=lambda hass: None),
+        f"{NAME}.websocket_api": _module(
+            f"{NAME}.websocket_api",
+            async_register=lambda hass: None,
+            attach_live=lambda hass, live: ws_calls.append(("attach", live)),
+            detach_live=lambda hass: ws_calls.append(("detach",)),
+        ),
         f"{NAME}.live": _module(f"{NAME}.live", LiveRuntime=LiveRuntime),
         f"{NAME}.store": _module(f"{NAME}.store", PlanStore=PlanStore),
     }
@@ -95,6 +105,8 @@ def setup_module(monkeypatch):
     monkeypatch.setitem(sys.modules, NAME, module)
     spec.loader.exec_module(module)
     module.extra_js = extra_js
+    module.ws_calls = ws_calls
+    module.live_class = sys.modules[f"{NAME}.live"].LiveRuntime
     yield module, panels
     for name in [m for m in sys.modules if m.startswith(f"{NAME}.")]:
         sys.modules.pop(name, None)
@@ -188,3 +200,28 @@ def test_a_failing_cards_removal_does_not_keep_the_runtime_from_stopping(setup_m
     with pytest.raises(RuntimeError, match="remove failed"):
         asyncio.run(module.async_unload_entry(hass, None))
     assert stopped == [True]
+
+
+def test_unload_detaches_the_subscriptions_before_the_runtime_stops(setup_module):
+    module, _panels = setup_module
+    module.live_class.start_error = None
+    hass = FakeHass()
+    asyncio.run(module.async_setup_entry(hass, None))
+    module.ws_calls.clear()
+    assert asyncio.run(module.async_unload_entry(hass, None)) is True
+    assert module.ws_calls == [("detach",), ("stop", True)]
+    module.ws_calls.clear()
+    assert asyncio.run(module.async_unload_entry(hass, None)) is True  # no runtime: the walk still runs, nothing stops
+    assert module.ws_calls == [("detach",)]
+
+
+def test_setup_attaches_the_subscriptions_to_a_runtime_that_started_and_only_then(setup_module):
+    module, _panels = setup_module
+    hass = FakeHass()
+    asyncio.run(module.async_setup_entry(hass, None))  # the start fails
+    assert [c for c in module.ws_calls if c[0] == "attach"] == []
+    module.ws_calls.clear()
+    module.live_class.start_error = None
+    asyncio.run(module.async_setup_entry(hass, None))
+    live = hass.data["plan_studio"]["live"]
+    assert module.ws_calls == [("attach", live)]

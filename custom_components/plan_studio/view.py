@@ -121,8 +121,10 @@ def _power_devices(plan: dict) -> dict[str, dict]:
     wanted = {b["deviceId"] for b in blocks if isinstance(b, dict) and b.get("kind") == "device"
               and isinstance(b.get("deviceId"), str)} if isinstance(blocks, list) else set()
     out: dict[str, dict] = {}
-    for level in plan.get("levels") or []:
-        for d in (level.get("devices") or []) if isinstance(level, dict) else []:
+    levels = plan.get("levels")
+    for level in levels if isinstance(levels, list) else []:
+        devices = level.get("devices") if isinstance(level, dict) else None
+        for d in devices if isinstance(devices, list) else []:
             if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"] in wanted:
                 out[d["id"]] = d
     return out

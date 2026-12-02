@@ -419,6 +419,7 @@ class _Sub:
         self.cb = cb
         self.entities = entity_ids(schema, devices)
         self.frame: dict | None = None
+        self.failed = False  # the last evaluation raised (logged once until one succeeds)
 
 
 class PowerHub:
@@ -473,10 +474,18 @@ class PowerHub:
         return out
 
     def _update(self, sub: _Sub) -> None:
-        """Evaluate and send the frame when it changed; a subscriber that raises is dropped."""
+        """Evaluate and send the frame when it changed; a subscriber that raises is dropped. An evaluation that raises
+        is logged once (again after a successful one) and sends nothing; the subscription stays."""
         if sub not in self._subs:
             return
-        frame = evaluate(sub.schema, sub.devices, self._lookup, self._positions.get(sub.plan_id, {}))
+        try:
+            frame = evaluate(sub.schema, sub.devices, self._lookup, self._positions.get(sub.plan_id, {}))
+        except Exception:  # noqa: BLE001 - one bad schematic must not starve the other subscriptions
+            if not sub.failed:
+                sub.failed = True
+                _LOGGER.exception("power evaluation failed for plan %s; the subscription keeps its last frame", sub.plan_id)
+            return
+        sub.failed = False
         if frame == sub.frame:
             return
         sub.frame = frame

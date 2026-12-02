@@ -30,6 +30,65 @@ def _live(hass: HomeAssistant):
     return hass.data[DOMAIN].get("live")
 
 
+class _Follower:
+    """One open live subscription: how to attach it to a runtime, and the unsubscribe while it is attached."""
+
+    def __init__(self, attach) -> None:
+        self.attach = attach  # attach(live) -> unsubscribe; sends the first full event
+        self.unsub = None  # None while detached
+
+
+def _follow(hass: HomeAssistant, connection, msg_id: int, attach) -> None:
+    """Register an open live subscription and attach it to the current runtime at once. The subscription follows the
+    runtime across a reload of the config entry (`detach_live` / `attach_live`); the client's unsubscribe or the end of
+    the connection forgets it."""
+    followers = hass.data[DOMAIN].setdefault("followers", [])
+    follower = _Follower(attach)
+    followers.append(follower)
+
+    @callback
+    def close() -> None:
+        if follower in followers:
+            followers.remove(follower)
+        unsub, follower.unsub = follower.unsub, None
+        if unsub is not None:
+            unsub()
+
+    connection.subscriptions[msg_id] = close
+    try:
+        follower.unsub = attach(_live(hass))
+    except Exception:
+        followers.remove(follower)
+        connection.subscriptions.pop(msg_id, None)
+        raise
+
+
+@callback
+def detach_live(hass: HomeAssistant) -> None:
+    """End every follower's subscription on the stopping runtime (called before it stops); the followers stay."""
+    for follower in list(hass.data.get(DOMAIN, {}).get("followers", [])):
+        unsub, follower.unsub = follower.unsub, None
+        if unsub is None:
+            continue
+        try:
+            unsub()
+        except Exception:  # noqa: BLE001 - one failing follower must not keep the others attached
+            _LOGGER.exception("detaching a live subscription failed")
+
+
+@callback
+def attach_live(hass: HomeAssistant, live) -> None:
+    """Attach every detached follower to the new runtime; each sends its first full event again. A follower that
+    raises is logged and stays detached."""
+    for follower in list(hass.data.get(DOMAIN, {}).get("followers", [])):
+        if follower.unsub is not None:
+            continue
+        try:
+            follower.unsub = follower.attach(live)
+        except Exception:  # noqa: BLE001 - one failing follower must not keep the others detached
+            _LOGGER.exception("attaching a live subscription to the new runtime failed")
+
+
 def _reload_live(hass: HomeAssistant) -> None:
     live = _live(hass)
     if live is not None:
@@ -152,13 +211,12 @@ async def ws_delete(hass, connection, msg):
 def ws_containers_subscribe(hass, connection, msg):
     """Stream container state and events of one plan: a full snapshot first, then changes.
 
-    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    Ends with HA's standard `unsubscribe_events` or when the connection closes. Follows the runtime across a reload of
+    the config entry (a full snapshot again).
     """
-    live = _live(hass)
-    if live is None:
+    if _live(hass) is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
-    runtime = live.runtime
     plan_id = msg["plan_id"]
 
     @callback
@@ -167,9 +225,14 @@ def ws_containers_subscribe(hass, connection, msg):
             websocket_api.event_message(msg["id"], {"full": full, "containers": containers})
         )
 
-    connection.subscriptions[msg["id"]] = runtime.subscribe(plan_id, forward)
+    def attach(live):
+        runtime = live.runtime
+        unsub = runtime.subscribe(plan_id, forward)
+        forward(True, runtime.snapshot(plan_id))
+        return unsub
+
     connection.send_result(msg["id"])
-    forward(True, runtime.snapshot(plan_id))
+    _follow(hass, connection, msg["id"], attach)
 
 
 @websocket_api.websocket_command(
@@ -179,22 +242,26 @@ def ws_containers_subscribe(hass, connection, msg):
 def ws_rules_subscribe(hass, connection, msg):
     """Stream the live trace of one plan's rules: a full snapshot first, then changed rules.
 
-    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    Ends with HA's standard `unsubscribe_events` or when the connection closes. Follows the runtime across a reload of
+    the config entry (a full snapshot again).
     """
-    live = _live(hass)
-    if live is None:
+    if _live(hass) is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
-    engine = live.engine
     plan_id = msg["plan_id"]
 
     @callback
     def forward(full: bool, rules: dict) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], {"full": full, "rules": rules}))
 
-    connection.subscriptions[msg["id"]] = engine.subscribe(plan_id, forward)
+    def attach(live):
+        engine = live.engine
+        unsub = engine.subscribe(plan_id, forward)
+        forward(True, engine.snapshot(plan_id))
+        return unsub
+
     connection.send_result(msg["id"])
-    forward(True, engine.snapshot(plan_id))
+    _follow(hass, connection, msg["id"], attach)
 
 
 @websocket_api.websocket_command(
@@ -205,22 +272,26 @@ def ws_virtual_subscribe(hass, connection, msg):
     """Stream the states of one plan's virtual switches: every event is the whole map {"states": {device id: "on" |
     "off"}}, first at once, then on every change (a state, or a virtual switch added to / removed from the saved plan).
 
-    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    Ends with HA's standard `unsubscribe_events` or when the connection closes. Follows the runtime across a reload of
+    the config entry (the whole map again).
     """
-    live = _live(hass)
-    if live is None:
+    if _live(hass) is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
-    virtual = live.virtual
     plan_id = msg["plan_id"]
 
     @callback
     def forward(frame: dict) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], frame))
 
-    connection.subscriptions[msg["id"]] = virtual.subscribe(plan_id, forward)
+    def attach(live):
+        virtual = live.virtual
+        unsub = virtual.subscribe(plan_id, forward)
+        forward({"states": virtual.states(plan_id)})
+        return unsub
+
     connection.send_result(msg["id"])
-    forward({"states": virtual.states(plan_id)})
+    _follow(hass, connection, msg["id"], attach)
 
 
 @websocket_api.websocket_command(
@@ -236,10 +307,10 @@ def ws_virtual_subscribe(hass, connection, msg):
 def ws_power_subscribe(hass, connection, msg):
     """Stream live power frames of a schematic (the panel's draft); every event is a full frame.
 
-    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    Ends with HA's standard `unsubscribe_events` or when the connection closes. Follows the runtime across a reload of
+    the config entry (a full frame again).
     """
-    live = _live(hass)
-    if live is None:
+    if _live(hass) is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
 
@@ -247,16 +318,19 @@ def ws_power_subscribe(hass, connection, msg):
     def forward(frame: dict) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], frame))
 
-    connection.send_result(msg["id"])
-    unsub = live.power.subscribe(msg["plan_id"], msg["power"], msg["devices"], forward)  # sends the first frame
-    live.retrack()
-
-    @callback
-    def unsubscribe() -> None:
-        unsub()
+    def attach(live):
+        unsub = live.power.subscribe(msg["plan_id"], msg["power"], msg["devices"], forward)  # sends the first frame
         live.retrack()
 
-    connection.subscriptions[msg["id"]] = unsubscribe
+        @callback
+        def unsubscribe() -> None:
+            unsub()
+            live.retrack()
+
+        return unsubscribe
+
+    connection.send_result(msg["id"])
+    _follow(hass, connection, msg["id"], attach)
 
 
 @websocket_api.websocket_command(
@@ -318,10 +392,10 @@ def ws_view_power_subscribe(hass, connection, msg):
     follows the first plan of the store. Open to every user: it takes only a plan id and evaluates only the SAVED
     schematic (`power/subscribe` evaluates a client's draft and stays admin-only).
 
-    Ends with HA's standard `unsubscribe_events` or when the connection closes.
+    Ends with HA's standard `unsubscribe_events` or when the connection closes. Follows the runtime across a reload of
+    the config entry (the view and a frame again).
     """
-    live = _live(hass)
-    if live is None:
+    if _live(hass) is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
     version = hass.data[DOMAIN]["manifest_version"]
@@ -330,10 +404,11 @@ def ws_view_power_subscribe(hass, connection, msg):
     def forward(event: dict) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], {"version": version, **event}))
 
+    def attach(live):
+        return subscribe_power_view(_store(hass), live.power, msg.get("plan_id"), forward, live.retrack)
+
     connection.send_result(msg["id"])
-    connection.subscriptions[msg["id"]] = subscribe_power_view(
-        _store(hass), live.power, msg.get("plan_id"), forward, live.retrack
-    )
+    _follow(hass, connection, msg["id"], attach)
 
 
 @websocket_api.websocket_command(

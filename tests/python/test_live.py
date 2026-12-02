@@ -4508,3 +4508,133 @@ def test_every_websocket_command_is_registered(env):
     env.ws.websocket_api.async_register_command = lambda hass, fn: got.append(fn)
     env.ws.async_register(FakeHass())
     assert env.ws.ws_rule_press in got and len(got) == len(set(got)) == len(env.cmds)
+
+
+# --- open live subscriptions follow the runtime across an entry reload ------------------------------------------------
+
+FOLLOW_COMMANDS = {
+    "plan_studio/containers/subscribe": lambda live: live.runtime._subs,
+    "plan_studio/rules/subscribe": lambda live: live.engine._subs,
+    "plan_studio/virtual/subscribe": lambda live: live.virtual._subs,
+    "plan_studio/power/subscribe": lambda live: live.power._subs,
+    "plan_studio/view/power/subscribe": lambda live: live.power._subs,
+}
+
+
+def _follow_msg(command):
+    msg = {"id": 5, "type": command, "plan_id": "p1"}
+    if command == "plan_studio/power/subscribe":
+        msg.update(power=_power_view_plan()["power"], devices={"pc": {"power": "sensor.pc_w", "controllable": True}})
+    return msg
+
+
+async def _follow_env(env, command):
+    """A hass with runtime A attached and one open subscription of `command`; runtime B waits to be attached."""
+    store = PlanStore({"p1": _power_view_plan()})
+    hass, a, conn, out = await _power_view_env(env, store)
+    conn.user = ADMIN
+    hass.data["plan_studio"].setdefault("store", store)
+    b = env.live.LiveRuntime(hass, FakePlans([_plan()]))
+    await b.async_start()
+    env.cmds[command](hass, conn, _follow_msg(command))
+    return hass, a, b, conn, out
+
+
+@pytest.mark.parametrize("command", list(FOLLOW_COMMANDS))
+def test_an_open_subscription_follows_the_runtime_across_a_reload(env, command):
+    async def go():
+        hass, a, b, conn, out = await _follow_env(env, command)
+        subs = FOLLOW_COMMANDS[command]
+        assert subs(a) and not subs(b)
+        events = [o for o in out if o[0] == "event"]
+        assert len(events) == 1  # the first event, built from A
+        env.ws.detach_live(hass)
+        assert not subs(a) and a.power.entity_ids() == set()
+        hass.data["plan_studio"]["live"] = b
+        env.ws.attach_live(hass, b)
+        assert len([o for o in out if o[0] == "event"]) == 2  # the full first event again, from B
+        assert subs(b) and not subs(a)
+        if command == "plan_studio/view/power/subscribe":
+            assert b.power.entity_ids() == {"sensor.grid_w", "sensor.pc_w", "switch.pc"}
+        if command == "plan_studio/rules/subscribe":
+            n = len(out)
+            hass.states.d["binary_sensor.leak"] = "on"
+            b.engine.handle_state("binary_sensor.leak")
+            assert len(out) == n + 1 and out[-1][2]["full"] is False
+            a.engine.handle_state("binary_sensor.leak")
+            assert len(out) == n + 1
+        if command.startswith("plan_studio/power"):
+            n = len(out)
+            hass.states.d["sensor.grid_w"] = "900"
+            b.power.handle_state("sensor.grid_w")
+            assert len(out) == n + 1
+            a.power.handle_state("sensor.grid_w")
+            assert len(out) == n + 1
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("command", list(FOLLOW_COMMANDS))
+def test_closing_a_subscription_while_detached_leaves_nothing_to_attach(env, command):
+    async def go():
+        hass, a, b, conn, out = await _follow_env(env, command)
+        env.ws.detach_live(hass)
+        conn.subscriptions[5]()
+        n = len(out)
+        hass.data["plan_studio"]["live"] = b
+        env.ws.attach_live(hass, b)
+        assert len(out) == n and not FOLLOW_COMMANDS[command](b) and hass.data["plan_studio"]["followers"] == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("command", list(FOLLOW_COMMANDS))
+def test_closing_a_subscription_while_attached_releases_the_runtime_objects(env, command):
+    async def go():
+        hass, a, b, conn, out = await _follow_env(env, command)
+        env.ws.detach_live(hass)
+        hass.data["plan_studio"]["live"] = b
+        env.ws.attach_live(hass, b)
+        env.tracked.clear()
+        conn.subscriptions[5]()
+        assert not FOLLOW_COMMANDS[command](b) and hass.data["plan_studio"]["followers"] == []
+        if command.startswith("plan_studio/power") or command.endswith("power/subscribe"):
+            assert b.power.entity_ids() == set()
+            assert env.tracked and not {"sensor.grid_w", "sensor.pc_w"} & set(env.tracked[-1]["ids"])  # re-tracked
+
+    asyncio.run(go())
+
+
+def test_a_follower_that_fails_to_attach_does_not_stop_the_others(env, caplog):
+    async def go():
+        hass, a, b, conn, out = await _follow_env(env, "plan_studio/containers/subscribe")
+        env.cmds["plan_studio/rules/subscribe"](hass, conn, {"id": 6, "type": "plan_studio/rules/subscribe", "plan_id": "p1"})
+        first = hass.data["plan_studio"]["followers"][0]
+        real = first.attach
+
+        def boom(live):
+            raise RuntimeError("attach boom")
+
+        first.attach = boom
+        env.ws.detach_live(hass)
+        hass.data["plan_studio"]["live"] = b
+        env.ws.attach_live(hass, b)
+        assert first.unsub is None and not b.runtime._subs and b.engine._subs  # the second one is attached
+        assert "attaching a live subscription" in caplog.text
+        first.attach = real
+        env.ws.attach_live(hass, b)  # a later attach retries the detached one only
+        assert b.runtime._subs and len(b.engine._subs["p1"]) == 1
+
+    asyncio.run(go())
+
+
+def test_a_subscription_without_a_runtime_is_refused_and_no_follower_is_left(env):
+    hass = FakeHass()
+    out = []
+    conn = types.SimpleNamespace(user=ADMIN, subscriptions={}, send_result=lambda *a: out.append(a),
+                                 send_error=lambda i, code, text: out.append(("error", code)),
+                                 send_message=lambda m: out.append(m))
+    for command in FOLLOW_COMMANDS:
+        env.cmds[command](hass, conn, _follow_msg(command))
+    assert out == [("error", "not_loaded")] * len(FOLLOW_COMMANDS)
+    assert conn.subscriptions == {} and hass.data["plan_studio"].get("followers", []) == []

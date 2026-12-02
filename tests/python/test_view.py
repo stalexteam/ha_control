@@ -649,3 +649,28 @@ def test_power_view_a_first_event_that_fails_leaves_nothing_behind():
     with pytest.raises(RuntimeError):
         view.subscribe_power_view(store, hub, "p1", lambda _e: None, lambda: None)
     assert store.listeners == [] and hub.entity_ids() == set()
+
+
+def _damaged_plans() -> dict:
+    """Stored plans with a damaged part each; the schematic names the device `pc`, which is missing in every one."""
+    power_ = {"blocks": [{"id": "b", "kind": "device", "deviceId": "pc"}], "wires": []}
+    good = {"id": "pc", "props": {}, "bindings": {}}
+    return {
+        "levels a string": {"levels": "oops"},
+        "levels a number": {"levels": 5},
+        "levels missing": {},
+        "level is a list": {"levels": [[good]]},
+        "devices a dict": {"levels": [{"devices": {"pc": good}}]},
+        "devices a number": {"levels": [{"devices": 7}]},
+        "device a string": {"levels": [{"devices": ["pc"]}]},
+        "device without id": {"levels": [{"devices": [{"props": {}}]}]},
+        "device with a number id": {"levels": [{"devices": [{"id": 3}]}]},
+    }, power_
+
+
+def test_the_power_view_of_a_damaged_plan_never_raises_and_the_damaged_part_gives_no_device():
+    plans, power_ = _damaged_plans()
+    for name, damage in plans.items():
+        plan = {"id": "p1", "name": "N", "revision": 1, "power": power_, **damage}
+        assert view.power_view(plan)["devices"] == [], name
+        assert view.power_payload_devices(plan) == {}, name

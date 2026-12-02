@@ -63,6 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 _LOGGER.exception("stopping the runtime that failed to start failed")
         else:
             data["live"] = live
+            ps_ws.attach_live(hass, live)  # open subscriptions follow the new runtime
     if not data.get("static_registered"):
         await hass.http.async_register_static_paths(
             [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
@@ -95,6 +96,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
     cards_url = hass.data.get(DOMAIN, {}).pop("cards_url", None)
     live = hass.data.get(DOMAIN, {}).pop("live", None)
+    ps_ws.detach_live(hass)  # open subscriptions leave the runtime while it still runs and wait for the next one
     try:
         if live is not None:
             await live.async_stop()

@@ -906,3 +906,81 @@ def test_unknown_switch_on_inverter_with_output_counts_as_on():
     f = c.run()
     assert f["blocks"]["inv"]["switch"] == "on"
     assert "alert" not in f["blocks"]["inv"]
+
+
+def _raise_for(monkeypatch, bad_schema):
+    """Make `power.evaluate` raise for one schematic (compared by identity)."""
+    import power as power_mod
+
+    real = power_mod.evaluate
+    state = {"raise": True}
+
+    def evaluate(schema, *args, **kw):
+        if schema is bad_schema and state["raise"]:
+            raise RuntimeError("evaluation boom")
+        return real(schema, *args, **kw)
+
+    monkeypatch.setattr(power_mod, "evaluate", evaluate)
+    return state
+
+
+def test_a_raising_evaluation_does_not_starve_the_next_subscription_and_logs_once(monkeypatch, caplog):
+    s1, s2 = hub_scheme(), hub_scheme()
+    hub = PowerHub(s1.states.get)
+    state = _raise_for(monkeypatch, s1.schema)
+    first, second = [], []
+    hub.subscribe("p1", s1.schema, s1.devices, first.append)  # raises while subscribing: nothing sent, no exception
+    hub.subscribe("p2", s2.schema, s2.devices, second.append)
+    assert first == [] and len(second) == 1
+    caplog.clear()
+    for v in (1200, 1300, 1400):
+        s1.states["sensor.grid"] = s2.states["sensor.grid"] = reading(v)
+        hub.handle_state("sensor.grid")
+    assert first == [] and len(second) == 4  # the second one is updated every time
+    assert sum("power evaluation failed for plan p1" in r.getMessage() for r in caplog.records) == 0  # logged at subscribe
+    state["raise"] = False  # a successful evaluation re-arms the log
+    hub.handle_state("sensor.grid")
+    assert len(first) == 1
+    state["raise"] = True
+    caplog.clear()
+    s1.states["sensor.grid"] = reading(1500)
+    hub.handle_state("sensor.grid")
+    hub.handle_state("sensor.grid")
+    assert sum("power evaluation failed for plan p1" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_three_raising_state_changes_log_one_exception(monkeypatch, caplog):
+    s = hub_scheme()
+    hub = PowerHub(s.states.get)
+    frames = []
+    hub.subscribe("p1", s.schema, s.devices, frames.append)
+    _raise_for(monkeypatch, s.schema)
+    for v in (1200, 1300, 1400):
+        s.states["sensor.grid"] = reading(v)
+        hub.handle_state("sensor.grid")
+    assert len(frames) == 1
+    assert sum("power evaluation failed" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_subscribe_with_a_raising_evaluation_returns_a_working_unsubscribe(monkeypatch):
+    s = hub_scheme()
+    hub = PowerHub(s.states.get)
+    _raise_for(monkeypatch, s.schema)
+    frames = []
+    unsubscribe = hub.subscribe("p1", s.schema, s.devices, frames.append)
+    assert frames == [] and hub.entity_ids() == {"sensor.grid"}
+    unsubscribe()
+    assert hub.entity_ids() == set()
+
+
+def test_a_subscriber_that_raises_is_still_dropped_after_the_evaluation_guard():
+    s = hub_scheme()
+    hub = PowerHub(s.states.get)
+    calls = []
+
+    def bad(frame):
+        calls.append(frame)
+        raise RuntimeError("boom")
+
+    hub.subscribe("p1", s.schema, s.devices, bad)
+    assert hub.entity_ids() == set() and len(calls) == 1
