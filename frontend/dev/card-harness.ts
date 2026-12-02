@@ -5,7 +5,8 @@
  * dashboard column (480 px; `width=<px>` another) on Home Assistant's default dashboard colours, fed by the mock
  * connection (the scene's plan as a view frame, its live states, containers, rules and virtual switches; its schematic
  * and power frame as the power view). `title=<text>` sets the card title; `editor=1` shows the card editor below it
- * (its changes apply to the card). Entity dialogs are logged to the console.
+ * (its changes apply to the card). `ask=1` opens the confirmation of the first device (Plan card: a switchable device that is
+ * not a light; Modes card: the first boiler row) after the first render. Entity dialogs are logged to the console.
  */
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import '../src/cards/index';
@@ -35,7 +36,7 @@ class HaCardStandIn extends LitElement {
   static styles = css`
     :host {
       display: block; position: relative; overflow: hidden; border-radius: 12px; border: 1px solid var(--divider-color);
-      background: var(--card-background-color); color: var(--primary-text-color);
+      background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color);
     }
     .card-header { margin: 0; padding: 12px 16px 16px; font-size: 24px; font-weight: normal; line-height: 48px; }
   `;
@@ -69,6 +70,8 @@ export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearc
   column.appendChild(card);
   document.addEventListener('hass-more-info', e => console.info('hass-more-info', (e as CustomEvent<{ entityId: string }>).detail.entityId));
 
+  if (params.get('ask') === '1') retryUntil(() => openFirstAsk(card, tag));
+
   if (params.get('editor') === '1') {
     const frame = document.createElement('ha-card');
     frame.style.padding = '16px';
@@ -83,4 +86,24 @@ export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearc
     frame.appendChild(editor);
     column.appendChild(frame);
   }
+}
+
+/** Opens the confirmation of the first asking device / row the way a tap / click does. */
+function openFirstAsk(card: HTMLElement, tag: string): boolean {
+  if (tag === TAGS.modes) {
+    const input = card.shadowRoot?.querySelector<HTMLInputElement>('.row:has(svg[data-kind="boiler"]) input[role="switch"]');
+    input?.click();
+    return !!input;
+  }
+  const c = card as unknown as { level?: { devices: { id: string; props: { kind: string } }[] } | null; tap(d: unknown): void };
+  const lights = ['ceiling_light', 'wall_light', 'virtual_switch'];
+  const d = c.level?.devices.find(x => ['socket', 'exhaust_fan', 'equipment'].includes(x.props.kind) && !lights.includes(x.props.kind));
+  if (d) c.tap(d);
+  return !!d;
+}
+
+/** Runs `step` every 100 ms (up to 5 s) until it reports it opened something. */
+function retryUntil(step: () => boolean): void {
+  let left = 50;
+  const timer = setInterval(() => { if (step() || --left <= 0) clearInterval(timer); }, 100);
 }

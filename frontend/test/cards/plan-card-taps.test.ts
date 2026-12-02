@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { firstEntity } from '../../src/cards/plan-card';
+import { cardPalette, firstEntity } from '../../src/cards/plan-card';
+import { paletteFor } from '../../src/render/theme';
+import type { ModeRule } from '../../src/live/rule-mode';
 import type { Device, Level } from '../../src/model/types';
-import { cardConnection, dev, flush, frame, hassOf, lines, mountCard, q, roomLevel, st, viewPlan, VIEW } from './helpers';
+import { RULES, cardConnection, dev, flush, frame, hassOf, lines, mountCard, q, roomLevel, st, viewPlan, VIEW } from './helpers';
 
 const COMMAND = 'plan_studio/device/command';
 
@@ -356,5 +358,99 @@ describe('firstEntity', () => {
     expect(firstEntity(dev('i', 'virtual_switch', 0, 0, { control: 'virtual.i' }))).toBeNull();
     expect(firstEntity(dev('j', 'motion_sensor', 0, 0))).toBeNull();
     expect(firstEntity(dev('k', 'motion_sensor', 0, 0, { motion: '' }))).toBeNull();
+  });
+});
+
+describe('Plan card: confirmation and background', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  const SOCKET = dev('so', 'socket', 1500, 1500, { control: 'switch.pc' });
+  const BOILER_EQ = dev('bo', 'equipment', 3000, 1000, { control: 'switch.boiler' }, { controllable: true });
+  const dialog = (el: HTMLElement) => q<HTMLElement>(el, 'dialog.confirm');
+  const act = (el: HTMLElement, what: 'cancel' | 'confirm') => q<HTMLButtonElement>(el, `dialog.confirm button[data-act="${what}"]`)!.click();
+
+  async function asking(states: Record<string, unknown>, rules: ModeRule[] = [], traces: Record<string, unknown> = {}) {
+    const c = cardConnection(() => new Promise(() => {}));
+    const el = await mountCard(hassOf(c.connection, states));
+    c.last(VIEW).push(frame(viewPlan([roomLevel([SOCKET, BOILER_EQ, LIGHT, VIRTUAL, WALL_SWITCH])], rules)));
+    await el.updateComplete;
+    await flush();
+    if (c.of(RULES).length) c.last(RULES).push({ full: true, rules: traces });
+    await el.updateComplete;
+    return { c, el, commands: () => c.sent.filter(m => m.type === COMMAND) };
+  }
+
+  it('a tap on an on socket asks "Switch off <name>?" and sends nothing; confirm sends off; an off one asks on', async () => {
+    const { el, commands } = await asking({ 'switch.pc': st('on') });
+    tap(el, 1500, 1500);
+    await el.updateComplete;
+    expect(dialog(el)!.querySelector('.text')!.textContent).toBe('Switch off so?');
+    expect(commands()).toEqual([]);
+    act(el, 'confirm');
+    expect(commands()).toEqual([{ type: COMMAND, plan_id: 'P1', device_id: 'so', do: 'off' }]);
+
+    const off = await asking({ 'switch.pc': st('off') });
+    tap(off.el, 1500, 1500);
+    await off.el.updateComplete;
+    expect(dialog(off.el)!.querySelector('.text')!.textContent).toBe('Switch on so?');
+    act(off.el, 'confirm');
+    expect(off.commands().map(m => m.do)).toEqual(['on']);
+  });
+
+  it('Cancel sends nothing', async () => {
+    const { el, commands } = await asking({ 'switch.pc': st('on') });
+    tap(el, 1500, 1500);
+    await el.updateComplete;
+    act(el, 'cancel');
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(commands()).toEqual([]);
+  });
+
+  it('a light and a virtual switch toggle at once, with no dialog; a socket without on / off data too', async () => {
+    const { el, commands } = await asking({ 'light.a': st('off'), 'switch.pc': st('unavailable') });
+    tap(el, 1500, 1500); // socket, no data
+    tap(el, 1500, 1500); // (in flight: ignored)
+    tap(el, 2000, 500);  // virtual switch
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(commands().map(m => [m.device_id, m.do])).toEqual([['so', 'toggle'], ['vs', 'toggle']]);
+  });
+
+  const BOILER_RULE = { id: 'rb', boiler: { device: 'bo' }, button: true } as unknown as ModeRule;
+  const auto = { rb: { status: 'ok', boiler: { mode: 'auto' } } };
+
+  it('the boiler device in auto (enabled rule with a button) adds the note; manual, no button, disabled and no trace do not', async () => {
+    const note = async (rule: ModeRule, traces: Record<string, unknown>) => {
+      document.body.innerHTML = '';
+      const { el } = await asking({ 'switch.boiler': st('on') }, [rule], traces);
+      tap(el, 3000, 1000);
+      await el.updateComplete;
+      return dialog(el)!.querySelector('.note')?.textContent ?? null;
+    };
+    expect(await note(BOILER_RULE, auto)).toBe('"rb" is in auto: switching by hand makes it manual.');
+    expect(await note(BOILER_RULE, { rb: { status: 'ok', boiler: { mode: 'manual' } } })).toBeNull();
+    expect(await note({ ...BOILER_RULE, button: undefined } as ModeRule, auto)).toBeNull();
+    expect(await note({ ...BOILER_RULE, enabled: false } as ModeRule, auto)).toBeNull();
+    expect(await note(BOILER_RULE, {})).toBeNull();
+  });
+
+  it('a detached card shows no dialog when attached again and sent nothing', async () => {
+    const { el, commands } = await asking({ 'switch.pc': st('on') });
+    tap(el, 1500, 1500);
+    await el.updateComplete;
+    el.remove();
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(commands()).toEqual([]);
+  });
+
+  it('the plan svg has no background; the palette background is the card colour', async () => {
+    const { el } = await asking({ 'switch.pc': st('on') });
+    expect(q(el, 'svg.plan')!.getAttribute('style')).not.toContain('background');
+    expect(cardPalette(false).background).toBe(`var(--ha-card-background, var(--card-background-color, ${paletteFor(false).background}))`);
+    expect(cardPalette(true).background).toContain(paletteFor(true).background);
+    expect(cardPalette(true).wall).toBe(paletteFor(true).wall);
   });
 });

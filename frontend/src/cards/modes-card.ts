@@ -6,9 +6,10 @@ import { deviceCommand, rulePress, type HassLike } from '../api';
 import type { Id } from '../model/types';
 import { RulesFeed, type RuleTrace } from '../live/rules-feed';
 import { VirtualFeed } from '../live/virtual-feed';
-import { ViewFeed, type ViewPlan, type ViewRule } from '../live/view-feed';
+import { ViewFeed, ruleLabel, type ViewPlan, type ViewRule } from '../live/view-feed';
 import { t } from '../i18n';
 import { configPlan, configTitle, readConfig, seesChange } from './card-inputs';
+import { ConfirmDialog, boilerAutoNote, confirmStyles, switchAsk } from './card-confirm';
 import { COMMAND_REASONS, FailureLine, lineStyles, noPlanMessage, renderLines, renderMessage } from './card-lines';
 
 /** The card's YAML: `plan` missing = the first plan of the store; `hide` = ids of rules / virtual switches not shown. */
@@ -26,9 +27,6 @@ const PRESS_REASONS: ReadonlyMap<string, string> = new Map([...COMMAND_REASONS].
 /** Home Assistant's card size unit (px) and the height of one row (px). */
 const SIZE_UNIT_PX = 50;
 const ROW_PX = 56;
-
-/** A rule's name for a row and a failure line: its own, else its device's, else its id. */
-const ruleLabel = (rule: ViewRule): string => rule.name || rule.device?.name || rule.id;
 
 /**
  * Every row a plan can show, in card order: the rules with a mode (the view lists every rule: only those carrying
@@ -81,18 +79,20 @@ const icon = (path: string, kind: string, on: boolean): TemplateResult =>
  * - A rule row: the rule name, a state line (`auto · on`: the mode from the rules feed, the device state from
  *   hass.states), an alert mark while the rule reports an error, the mode buttons Auto | Manual (only for an enabled rule
  *   with a button; a press of the other mode sends `plan_studio/rule/press`, the mode shown is always the feed's) and
- *   the device's switch.
+ *   the device's switch. The Auto button also works while the rule is in auto (a Light motion control rule that waits
+ *   for new motion decides anew, like the physical button); Manual while manual sends nothing.
  * - A virtual switch row: the name, its state (from the virtual feed) and its switch.
- * - A switch is the hand command `plan_studio/device/command` toggle. It does not change the mode of Light motion control;
- *   for Cost effective boiler a relay switched by hand ends auto (the engine's rule for any switch by other means), so
- *   the row turns to manual. It keeps showing the real state and is disabled while the device has no data. One command and one press per row at a time.
+ * - A switch is the hand command `plan_studio/device/command`. A Light motion control or virtual switch row sends toggle
+ *   at once and does not change the mode. The Cost effective boiler row's switch asks first ("Switch off <name>?",
+ *   with a note while the rule is in auto with a button) and then sends the asked on / off: a relay switched by hand
+ *   ends auto (the engine's rule for any switch by other means), so the row turns to manual. It keeps showing the real state and is disabled while the device has no data. One command and one press per row at a time.
  * - A failed command or press shows `<row name>: <reason>` under the list for 5 s.
  * - Feeds run only while the card is attached and has a hass: the view, the rules (only with a rule row shown) and the
  *   virtual switches (only with a switch row shown). A new `hass` re-renders only when the state object of a shown
  *   rule's device entity, the dark mode or the connection changed.
  */
 export class PlanStudioModesCard extends LitElement {
-  static styles = [lineStyles, css`
+  static styles = [lineStyles, confirmStyles, css`
     :host { display: block; }
     .rows { padding: 8px 0; }
     .row { display: flex; align-items: center; gap: 12px; padding: 6px 16px; min-height: 44px; }
@@ -112,6 +112,7 @@ export class PlanStudioModesCard extends LitElement {
     }
     .mode button + button { border-left: 1px solid var(--primary-color); }
     .mode button[aria-pressed='true'] { background: var(--primary-color); color: var(--text-primary-color, #fff); cursor: default; }
+    .mode button[data-mode='auto'][aria-pressed='true'] { cursor: pointer; }
     .mode button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -4px; }
     .mode button[aria-pressed='true']:focus-visible { outline-color: var(--text-primary-color, #fff); }
     .switch { flex: none; position: relative; width: 36px; height: 20px; }
@@ -142,6 +143,7 @@ export class PlanStudioModesCard extends LitElement {
   private readonly toggling = new Set<Id>();
   private readonly pressing = new Set<Id>();
   private readonly failure = new FailureLine(this);
+  private readonly confirm = new ConfirmDialog(this);
 
   readonly viewFeed = new ViewFeed(this, () => this.current?.connection);
   readonly rulesFeed = new RulesFeed(this, () => this.current?.connection);
@@ -184,6 +186,7 @@ export class PlanStudioModesCard extends LitElement {
     super.disconnectedCallback();
     this.stopFeeds();
     this.failure.clear();
+    this.confirm.clear();
   }
 
   protected willUpdate(): void {
@@ -227,25 +230,35 @@ export class PlanStudioModesCard extends LitElement {
     return entityState(this.current?.states, row.rule.device?.entity);
   }
 
-  /** The hand command toggle of the row's device; the switch keeps the real state (the browser's flip is undone). */
+  /** A switch click: the boiler row asks first, any other row sends toggle. The switch keeps the real state (the browser's flip is undone). */
   private toggle(e: Event, row: ModesRow): void {
     const input = e.target as HTMLInputElement;
     input.checked = !input.checked;
     const deviceId = row.kind === 'switch' ? row.id : row.rule.device?.id;
+    const state = this.stateOf(row);
+    if (!this.current?.connection || !this.viewFeed.plan || !deviceId || state === null || this.toggling.has(row.id)) return;
+    if (row.kind === 'rule' && row.rule.boiler) {
+      const note = boilerAutoNote(row.rule, this.rulesFeed.trace(row.rule.id));
+      this.confirm.ask(switchAsk(row.rule.device?.name || row.name, state, what => this.send(row, deviceId, what), note));
+    } else this.send(row, deviceId, 'toggle');
+  }
+
+  /** The hand command of the row's device; one command per row at a time. */
+  private send(row: ModesRow, deviceId: Id, what: 'on' | 'off' | 'toggle'): void {
     const conn = this.current?.connection;
     const planId = this.viewFeed.plan?.id;
-    if (!conn || !planId || !deviceId || this.stateOf(row) === null || this.toggling.has(row.id)) return;
+    if (!conn || !planId || this.toggling.has(row.id)) return;
     this.toggling.add(row.id);
-    void deviceCommand(conn, planId, deviceId, 'toggle')
+    void deviceCommand(conn, planId, deviceId, what)
       .catch(err => this.failure.show(row.name, err))
       .finally(() => this.toggling.delete(row.id));
   }
 
-  /** A screen press of the rule's mode button; the current mode's button does nothing. */
+  /** A screen press of the rule's mode button; Manual while manual does nothing, Auto always sends. */
   private press(rule: ViewRule, what: 'auto' | 'manual'): void {
     const conn = this.current?.connection;
     const planId = this.viewFeed.plan?.id;
-    if (!conn || !planId || this.pressing.has(rule.id) || modeOf(this.rulesFeed.trace(rule.id)) === what) return;
+    if (!conn || !planId || this.pressing.has(rule.id) || (what === 'manual' && modeOf(this.rulesFeed.trace(rule.id)) === 'manual')) return;
     this.pressing.add(rule.id);
     void rulePress(conn, planId, rule.id, what)
       .catch(err => this.failure.show(ruleLabel(rule), err, PRESS_REASONS))
@@ -254,7 +267,7 @@ export class PlanStudioModesCard extends LitElement {
 
   protected render(): TemplateResult {
     return html`<ha-card .header=${configTitle(this.config)}>${this.renderBody()}${this.failure.render()}${renderLines(
-      this.viewFeed.error ?? this.rulesFeed.error ?? this.virtualFeed.error, this.viewFeed.serverVersion)}</ha-card>`;
+      this.viewFeed.error ?? this.rulesFeed.error ?? this.virtualFeed.error, this.viewFeed.serverVersion)}${this.confirm.render()}</ha-card>`;
   }
 
   private renderBody(): TemplateResult {

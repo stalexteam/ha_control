@@ -3151,6 +3151,18 @@ def test_screen_press_refused_changes_nothing():
     assert screen(w, "manual") is None and w.ml()["mode"] == "manual"
 
 
+def test_screen_auto_while_auto_ends_the_wait_for_new_motion():
+    """Cards owner decision: Auto is sent also while the rule is in auto; the wait after a hand switch-off ends and the
+    rule decides anew (motion now: the light goes on)."""
+    w = lit([ml_rule(buttons=("btn",))])
+    w.light("off")  # by hand while the motion lasts
+    assert w.ml()["waiting"] is True and w.calls == []
+    assert screen(w, "auto") is None
+    t = w.tr()
+    assert "waiting" not in t["motionLight"] and t["motionLight"]["mode"] == "auto"
+    assert w.calls == [ON] and t["verdict"] is True
+
+
 def test_screen_press_equals_the_button_intent():
     """A screen press runs the button intent's code: auto = the Auto action, manual = set to the light's state."""
     def manual_on():

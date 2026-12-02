@@ -17,6 +17,9 @@ export type ViewRuleKind = 'condition' | 'control' | 'vent' | 'boiler' | 'leak' 
  */
 export interface ViewRule extends ModeRule { name: string; zoneId?: Id | null; kind?: ViewRuleKind; button?: true; device?: ViewDevice | null }
 
+/** A rule's name for a row and a failure line: its own, else its device's, else its id. */
+export const ruleLabel = (rule: ViewRule): string => rule.name || rule.device?.name || rule.id;
+
 /** A virtual switch of the plan (on the plan or not). */
 export interface ViewSwitch { id: Id; name: string }
 

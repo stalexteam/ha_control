@@ -157,7 +157,10 @@ describe('Modes card: rows', () => {
     expect(toggleOf(el, 'r-boiler')!.disabled).toBe(false);
     expect(toggleOf(el, 'r-boiler')!.getAttribute('aria-label')).toBe('Boiler');
     click(toggleOf(el, 'r-boiler')!);
-    expect(sent(COMMAND)).toEqual([{ type: COMMAND, plan_id: 'P1', device_id: 'b', do: 'toggle' }]);
+    await el.updateComplete;
+    expect(sent(COMMAND)).toEqual([]); // the boiler's switch asks first
+    q<HTMLButtonElement>(el, 'dialog.confirm button[data-act="confirm"]')!.click();
+    expect(sent(COMMAND)).toEqual([{ type: COMMAND, plan_id: 'P1', device_id: 'b', do: 'off' }]);
     expect(stateLine(el, 'r-unbound')).toBe('auto · no data');
     expect(toggleOf(el, 'r-unbound')!.disabled).toBe(true);
     click(toggleOf(el, 'r-unbound')!);
@@ -244,9 +247,9 @@ describe('Modes card: mode buttons', () => {
     for (const id of ['r-wc', 'r-bal', 'v-sleep']) expect(row(el, id).querySelector('.mode')).toBeNull();
   });
 
-  it('a press of the other mode sends plan_studio/rule/press; the current one sends nothing; the mode shown stays the trace\'s', async () => {
+  it('a press of the other mode sends plan_studio/rule/press; Manual while manual sends nothing; the mode shown stays the trace\'s', async () => {
     const { el, c, pending, sent } = await shown();
-    modeButton(el, 'r-kitchen', 'auto')!.click();
+    modeButton(el, 'r-hall', 'manual')!.click(); // manual while manual: nothing
     expect(sent(PRESS)).toEqual([]);
     modeButton(el, 'r-kitchen', 'manual')!.click();
     modeButton(el, 'r-hall', 'auto')!.click();
@@ -285,6 +288,89 @@ describe('Modes card: mode buttons', () => {
     expect(pressed(el, 'r-kitchen')).toEqual([]);
     modeButton(el, 'r-kitchen', 'auto')!.click();
     expect(sent(PRESS)).toEqual([{ type: PRESS, plan_id: 'P1', rule_id: 'r-kitchen', do: 'auto' }]);
+  });
+});
+
+describe('Modes card: Auto while auto', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  it('Auto sends one press while the rule is in auto and stays pressed; a second click while it is unresolved sends nothing more', async () => {
+    const { el, sent, pending } = await shown();
+    expect(pressed(el, 'r-kitchen')).toEqual(['auto']);
+    modeButton(el, 'r-kitchen', 'auto')!.click();
+    modeButton(el, 'r-kitchen', 'auto')!.click();
+    expect(sent(PRESS)).toEqual([{ type: PRESS, plan_id: 'P1', rule_id: 'r-kitchen', do: 'auto' }]);
+    pending[0].resolve({});
+    await flush();
+    expect(pressed(el, 'r-kitchen')).toEqual(['auto']);
+    modeButton(el, 'r-kitchen', 'auto')!.click();
+    expect(sent(PRESS)).toHaveLength(2);
+  });
+});
+
+describe('Modes card: confirmation', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  const dialog = (el: HTMLElement) => q<HTMLElement>(el, 'dialog.confirm');
+  const act = (el: HTMLElement, what: 'cancel' | 'confirm') => q<HTMLButtonElement>(el, `dialog.confirm button[data-act="${what}"]`)!.click();
+
+  it('the boiler switch asks; the checkbox keeps the real state; confirm sends the asked action, Cancel nothing', async () => {
+    const { el, sent, hass } = await shown();
+    click(toggleOf(el, 'r-boiler')!);
+    await el.updateComplete;
+    expect(dialog(el)!.querySelector('.text')!.textContent).toBe('Switch off Boiler?');
+    expect(dialog(el)!.querySelector('.note')!.textContent).toBe('"Cost effective boiler" is in auto: switching by hand makes it manual.');
+    expect(sent(COMMAND)).toEqual([]);
+    expect(toggleOf(el, 'r-boiler')!.checked).toBe(true);
+    act(el, 'cancel');
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(sent(COMMAND)).toEqual([]);
+    expect(toggleOf(el, 'r-boiler')!.checked).toBe(true);
+    // an off boiler: switch on
+    el.hass = { ...hass, states: { ...STATES, 'switch.boiler': st('off') } };
+    await el.updateComplete;
+    click(toggleOf(el, 'r-boiler')!);
+    await el.updateComplete;
+    expect(dialog(el)!.querySelector('.text')!.textContent).toBe('Switch on Boiler?');
+    act(el, 'confirm');
+    expect(sent(COMMAND)).toEqual([{ type: COMMAND, plan_id: 'P1', device_id: 'b', do: 'on' }]);
+  });
+
+  it('the note only for an enabled boiler rule with a button in auto', async () => {
+    const noButton: ViewRule = { ...BOILER, button: undefined };
+    delete (noButton as { button?: true }).button;
+    const cases: [ViewRule, 'auto' | 'manual' | null][] = [
+      [BOILER, 'manual'], [noButton, 'auto'], [{ ...BOILER, enabled: false }, 'auto'], [BOILER, null],
+    ];
+    for (const [rule, mode] of cases) {
+      document.body.innerHTML = '';
+      const { el } = await shown({ rules: [rule], traces: mode ? { 'r-boiler': boilerTrace(mode) } : {} });
+      click(toggleOf(el, 'r-boiler')!);
+      await el.updateComplete;
+      expect(dialog(el)!.querySelector('.text')).not.toBeNull();
+      expect(dialog(el)!.querySelector('.note')).toBeNull();
+    }
+  });
+
+  it('a light motion control row and a virtual switch row send toggle at once, no dialog', async () => {
+    const { el, sent } = await shown();
+    click(toggleOf(el, 'r-kitchen')!);
+    click(toggleOf(el, 'v-sleep')!);
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(sent(COMMAND).map(m => m.do)).toEqual(['toggle', 'toggle']);
+  });
+
+  it('a detached card shows no dialog when attached again', async () => {
+    const { el, sent } = await shown();
+    click(toggleOf(el, 'r-boiler')!);
+    await el.updateComplete;
+    el.remove();
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(dialog(el)).toBeNull();
+    expect(sent(COMMAND)).toEqual([]);
   });
 });
 

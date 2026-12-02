@@ -6,7 +6,7 @@ import { isBlocker } from '../model/rules';
 import { deviceAt } from '../geometry/devices';
 import { screenToMm } from '../panel/viewport';
 import { renderLevel } from '../render/plan-svg';
-import { paletteFor } from '../render/theme';
+import { paletteFor, type PlanPalette } from '../render/theme';
 import { bubbleStyles } from '../render/bubble-styles';
 import { ContainerFeed } from '../live/container-feed';
 import { RulesFeed } from '../live/rules-feed';
@@ -18,6 +18,7 @@ import { deviceLive, liveBubbles } from '../live/device-live';
 import { ruleModeBubbles } from '../live/rule-mode';
 import { t } from '../i18n';
 import { configPlan, configTitle, readConfig, seesChange } from './card-inputs';
+import { ConfirmDialog, boilerAutoNote, confirmStyles, switchAsk } from './card-confirm';
 import { FailureLine, lineStyles, noPlanMessage, renderLines, renderMessage } from './card-lines';
 
 /** The card's YAML: `plan` missing = the first plan of the store; `cones` missing = true ("Cones & zones" of the Binding step). */
@@ -27,6 +28,12 @@ export interface PlanCardConfig { type?: string; plan?: string; title?: string; 
 const MARGIN_MM = 500;
 /** The card width assumed until the ResizeObserver reports one (px). */
 const DEFAULT_WIDTH_PX = 400;
+/** The panel palette with the card's own background, which the plan's label halos and badge fills must match. */
+export function cardPalette(dark: boolean): PlanPalette {
+  const pal = paletteFor(dark);
+  return { ...pal, background: `var(--ha-card-background, var(--card-background-color, ${pal.background}))` };
+}
+
 /** Home Assistant's card size unit (px). */
 const SIZE_UNIT_PX = 50;
 /** A tap: the pointer goes up on the pressed device within TAP_PX of the press and before LONG_PRESS_MS. */
@@ -87,12 +94,16 @@ const isEmpty = (level: Level): boolean => level.nodes.length === 0 && level.dev
  * - Render economy: a new `hass` re-renders only when the state object of an entity the shown level binds, the dark
  *   mode or the connection changed (a new connection also moves the feeds to it).
  * - The SVG fills the card width, its height follows the view box; px per mm follows the measured width.
- * - Interaction (no pan or zoom: the page scrolls over the card): a tap on a switchable device (`isBlocker`) toggles it
- *   through Plan Studio (a person's switch); a tap on any other device, a long press or the context menu opens the Home
- *   Assistant entity dialog of its first bound entity. A failed command shows `<name>: <reason>` for 5 s.
+ * - The plan has no background of its own: it is drawn on the card's (the palette's `background`, used by label halos
+ *   and badge fills, is the card's colour).
+ * - Interaction (no pan or zoom: the page scrolls over the card): a tap on a light or a virtual switch toggles it through
+ *   Plan Studio at once (a person's switch); a tap on any other switchable device (socket, exhaust fan, controllable
+ *   equipment) with an on / off state asks first and then sends the asked `on` / `off` (the dialog says so when a Cost
+ *   effective boiler in auto would become manual); a tap on any other device, a long press or the context menu opens
+ *   the Home Assistant entity dialog of its first bound entity. A failed command shows `<name>: <reason>` for 5 s.
  */
 export class PlanStudioPlanCard extends LitElement {
-  static styles = [bubbleStyles, lineStyles, css`
+  static styles = [bubbleStyles, lineStyles, confirmStyles, css`
     :host { display: block; }
     ha-card { overflow: hidden; }
     svg.plan {
@@ -122,6 +133,8 @@ export class PlanStudioPlanCard extends LitElement {
   private readonly inFlight = new Set<Id>();
   /** The line of the latest failed command. */
   private readonly failure = new FailureLine(this);
+  /** The confirmation of a switch that is not a light. */
+  private readonly confirm = new ConfirmDialog(this);
   /** A mouse is over a switchable device (pointer cursor). */
   private hover = false;
 
@@ -188,6 +201,7 @@ export class PlanStudioPlanCard extends LitElement {
     this.resizeObs = null;
     this.endPress();
     this.failure.clear();
+    this.confirm.clear();
     this.hover = false;
   }
 
@@ -288,7 +302,7 @@ export class PlanStudioPlanCard extends LitElement {
   }
 
   protected render(): TemplateResult {
-    return html`<ha-card .header=${this.header}>${this.renderBody()}${this.failure.render()}${this.renderLines()}</ha-card>`;
+    return html`<ha-card .header=${this.header}>${this.renderBody()}${this.failure.render()}${this.renderLines()}${this.confirm.render()}</ha-card>`;
   }
 
   /** Screen px per plan mm at the card width (400 px until measured). */
@@ -385,10 +399,18 @@ export class PlanStudioPlanCard extends LitElement {
     this.requestUpdate();
   }
 
-  /** A switchable device is toggled; any other opens its entity dialog. */
+  /** A light or a virtual switch is toggled at once, another switchable device asks first; any other opens its entity dialog. */
   private tap(d: Device): void {
-    if (isBlocker(d)) this.toggle(d);
-    else this.openDialog(d);
+    if (!isBlocker(d)) { this.openDialog(d); return; }
+    const kind = d.props.kind;
+    const control = d.bindings?.control;
+    const raw = control ? (this.liveStates?.[control] as { state?: unknown } | undefined)?.state : undefined;
+    if (kind === 'ceiling_light' || kind === 'wall_light' || kind === 'virtual_switch' || (raw !== 'on' && raw !== 'off')) {
+      this.send(d, 'toggle');
+      return;
+    }
+    const rule = this.viewFeed.plan?.rules.find(r => r.boiler?.device === d.id);
+    this.confirm.ask(switchAsk(d.name, raw, what => this.send(d, what), boilerAutoNote(rule, rule ? this.rulesFeed.trace(rule.id) : undefined)));
   }
 
   /** Home Assistant's entity dialog of the device's first bound entity; nothing without one. */
@@ -397,13 +419,13 @@ export class PlanStudioPlanCard extends LitElement {
     if (entityId) this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
   }
 
-  /** Switches the device through Plan Studio as a person would; one command per device at a time. */
-  private toggle(d: Device): void {
+  /** Sends the hand command (`toggle`, or the asked `on` / `off`) through Plan Studio; one command per device at a time. */
+  private send(d: Device, what: 'on' | 'off' | 'toggle'): void {
     const conn = this.current?.connection;
     const planId = this.viewFeed.plan?.id;
     if (!conn || !planId || this.inFlight.has(d.id)) return;
     this.inFlight.add(d.id);
-    void deviceCommand(conn, planId, d.id, 'toggle')
+    void deviceCommand(conn, planId, d.id, what)
       .catch(err => this.failure.show(d.name, err))
       .finally(() => this.inFlight.delete(d.id));
   }
@@ -418,13 +440,13 @@ export class PlanStudioPlanCard extends LitElement {
   }
 
   private renderPlan(plan: ViewPlan, level: Level, box: Box): TemplateResult {
-    const pal = paletteFor(!!this.current?.themes?.darkMode);
+    const pal = cardPalette(!!this.current?.themes?.darkMode);
     const scale = this.scaleOf(box);
     const states = this.liveStates;
     const now = Date.now();
     return html`<svg class=${this.hover ? 'plan tappable' : 'plan'} xmlns="http://www.w3.org/2000/svg"
       viewBox=${`${box.x} ${box.y} ${box.w} ${box.h}`}
-      preserveAspectRatio="xMidYMid meet" style=${`background:${pal.background};aspect-ratio:${box.w} / ${box.h}`}
+      preserveAspectRatio="xMidYMid meet" style=${`aspect-ratio:${box.w} / ${box.h}`}
       @pointerdown=${this.onPointerDown} @pointermove=${this.onPointerMove} @pointerup=${this.onPointerUp}
       @pointercancel=${this.onPointerCancel} @pointerleave=${this.onPointerLeave} @contextmenu=${this.onContextMenu}>
       ${renderLevel(level, {
