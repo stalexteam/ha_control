@@ -104,6 +104,13 @@ describe('Modes card editor', () => {
     expect(changes.at(-1)).toEqual({ type: TYPE, hide: ['gone', 'r-boiler'] });
   });
 
+  it('a rule without a mode in the view is not in the checklist', async () => {
+    const { c, el } = await editor({ type: TYPE });
+    const cond: ViewRule = { id: 'r-cond', name: 'Leak Main', zoneId: null, kind: 'condition' };
+    await showView(el, c, viewPlan([roomLevel([])], [cond, KITCHEN], 'P1', []));
+    expect(checklist(el)).toEqual([['r-kitchen', 'Light Kitchen', true]]);
+  });
+
   it('no plan, and a plan without rows, say so in place of the checklist', async () => {
     const { c, el } = await editor({ type: TYPE });
     c.last(VIEW).push(frame(null));

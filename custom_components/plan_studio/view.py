@@ -1,9 +1,10 @@
 """The read-only view of a saved plan that dashboard cards may read (pure, no Home Assistant needed).
 
 A card is shown to every user, so it gets only what it draws: the geometry, the devices that are on the plan with their
-bindings, for the mode bubbles and the modes card the rules with a mode (name, the light / boiler they control with its
-name and entity, whether a button can leave auto), and the virtual switches (id, name). Power schematic, the rest of the
-rule configuration, other rules and the other devices that are not on the plan never leave the server through this
+bindings, every rule with its name, zone and kind (the rules card), for the mode bubbles and the modes card also the
+mode part of a rule with a mode (the light / boiler it controls with its name and entity, whether a button can leave
+auto), and the virtual switches (id, name). Power schematic, the rest of the rule configuration (inputs, actions,
+announcement texts, gates, ...) and the other devices that are not on the plan never leave the server through this
 module.
 """
 
@@ -13,6 +14,13 @@ import copy
 from collections.abc import Callable
 
 LEVEL_KEYS = ("id", "name", "kind", "order", "nodes", "walls", "openings", "zones")
+
+# The keys of the purpose-built rules, each its own kind; a rule with none of them is a condition rule.
+RULE_KINDS = ("control", "vent", "boiler", "leak", "timed", "outside", "beurer", "motionLight")
+
+
+def _rule_kind(rule: dict) -> str:
+    return next((key for key in RULE_KINDS if isinstance(rule.get(key), dict)), "condition")
 
 
 def _device_view(devices: dict, device_id: object) -> dict | None:
@@ -25,10 +33,16 @@ def _device_view(devices: dict, device_id: object) -> dict | None:
             "entity": control if isinstance(control, str) and control else None}
 
 
-def _rule_view(rule: dict, devices: dict) -> dict | None:
-    """What the mode bubbles and the modes card need of a rule, or None for a rule without a mode (conditions, timers,
-    leak ...). `button` only when a button can take the rule out of auto (as the engine: a Light motion control rule
-    with buttons, a boiler with a button)."""
+def _rule_view(rule: dict, devices: dict) -> dict:
+    """{id, name, zoneId, kind} of a rule (`zoneId` the stored id, also of a zone that no longer exists, else None),
+    `enabled: False` only when disabled; a rule with a mode adds what the mode bubbles and the modes card need: the mode
+    part, the device and `button` only when a button can take the rule out of auto (as the engine: a Light motion
+    control rule with buttons, a boiler with a button)."""
+    zone = rule.get("zoneId")
+    result: dict = {"id": rule.get("id"), "name": rule.get("name", ""), "zoneId": zone if isinstance(zone, str) else None,
+                    "kind": _rule_kind(rule)}
+    if rule.get("enabled") is False:
+        result["enabled"] = False
     motion = rule.get("motionLight")
     boiler = rule.get("boiler")
     if isinstance(motion, dict):
@@ -41,10 +55,7 @@ def _rule_view(rule: dict, devices: dict) -> dict | None:
         button = isinstance(boiler.get("button"), str) and boiler["button"] != ""
         device = boiler.get("device")
     else:
-        return None
-    result: dict = {"id": rule.get("id"), "name": rule.get("name", "")}
-    if rule.get("enabled") is False:
-        result["enabled"] = False
+        return result
     if button:
         result["button"] = True
     result["device"] = _device_view(devices, device)
@@ -71,7 +82,7 @@ def plan_view(plan: dict) -> dict:
         "name": plan.get("name", ""),
         "revision": plan.get("revision", 0),
         "levels": [_level_view(level) for level in plan.get("levels", [])],
-        "rules": [r for r in (_rule_view(rule, devices) for rule in plan.get("rules") or []) if r is not None],
+        "rules": [_rule_view(rule, devices) for rule in plan.get("rules") or []],
         "switches": [{"id": d.get("id"), "name": d.get("name", "")} for d in every
                      if (d.get("props") or {}).get("kind") == "virtual_switch"],
     }

@@ -19,7 +19,7 @@ function plan(id: string, name: string): Plan {
     rules: [
       { id: 'r-ml', name: 'ML', zoneId: null, enabled: false, combine: 'any', inputs: [], onDelay: 0, offDelay: 180, onTrue: [], onFalse: [],
         motionLight: { light: 'on', sensors: ['s'], minOn: 0, buttons: [], autoAfter: 0 } },
-      { id: 'r-c', name: 'Cond', zoneId: null, combine: 'any', inputs: [], onDelay: 0, offDelay: 0, onTrue: [], onFalse: [] },
+      { id: 'r-c', name: 'Cond', zoneId: 'gone', combine: 'any', inputs: [], onDelay: 0, offDelay: 0, onTrue: [], onFalse: [] },
     ],
   } as Plan;
 }
@@ -48,8 +48,9 @@ describe('mock hass: the dashboard card commands', () => {
     const level = (first.plan.levels as { devices: { id: string }[] }[])[0];
     expect(level.devices.map(d => d.id)).toEqual(['on']);
     expect(first.plan.rules).toEqual([{
-      id: 'r-ml', name: 'ML', enabled: false, device: { id: 'on', name: 'Lamp', entity: 'light.a' }, motionLight: { light: 'on', sensors: ['s'] },
-    }]);
+      id: 'r-ml', name: 'ML', zoneId: null, kind: 'motionLight', enabled: false, device: { id: 'on', name: 'Lamp', entity: 'light.a' },
+      motionLight: { light: 'on', sensors: ['s'] },
+    }, { id: 'r-c', name: 'Cond', zoneId: 'gone', kind: 'condition' }]);
     expect(first.plan.switches).toEqual([]);
     expect(first.plan).not.toHaveProperty('power');
     const b = await firstFrame(h, { type: 'plan_studio/view/subscribe', plan_id: 'B' }) as { plan: { name: string } };
@@ -74,7 +75,7 @@ describe('mock hass: the dashboard card commands', () => {
       boiler: { device: 'off', button: 'v1' } });
     const h = createMockHass({ storage: memoryStorage({ [STORAGE_KEY]: JSON.stringify({ plans: { A: p } }) }) });
     const view = (await firstFrame(h, { type: 'plan_studio/view/subscribe' }) as { plan: Record<string, unknown> }).plan;
-    expect(view.rules).toContainEqual({ id: 'r-b', name: 'Boiler', button: true, device: { id: 'off', name: 'PC', entity: null }, boiler: { device: 'off' } });
+    expect(view.rules).toContainEqual({ id: 'r-b', name: 'Boiler', zoneId: null, kind: 'boiler', button: true, device: { id: 'off', name: 'PC', entity: null }, boiler: { device: 'off' } });
     expect(view.switches).toEqual([{ id: 'v1', name: 'Sleep' }, { id: 'v2', name: 'Guests' }]);
     expect(await h.connection.sendMessagePromise({ type: 'plan_studio/rule/press', plan_id: 'A', rule_id: 'r-b', do: 'auto' })).toEqual({});
   });

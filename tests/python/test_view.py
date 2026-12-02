@@ -2,6 +2,7 @@
 
 import copy
 import importlib
+import json
 import sys
 import types
 
@@ -46,10 +47,10 @@ def _plan() -> dict:
         ],
         "power": {"blocks": [{"id": "b1"}]},
         "rules": [
-            {"id": "r1", "name": "Hall light", "enabled": False, "combine": "any", "motionLight": {
+            {"id": "r1", "name": "Hall light", "zoneId": "z1", "enabled": False, "combine": "any", "motionLight": {
                 "light": "on_plan", "sensors": ["s1"], "minOn": 5, "buttons": ["b"]}},
-            {"id": "r2", "name": "Boiler", "boiler": {"device": "boil", "button": "b", "grid": {"limit": 1}}},
-            {"id": "r3", "name": "Cond", "inputs": []},
+            {"id": "r2", "name": "Boiler", "zoneId": None, "boiler": {"device": "boil", "button": "b", "grid": {"limit": 1}}},
+            {"id": "r3", "name": "Cond", "zoneId": "gone", "inputs": []},
             {"id": "r4", "name": "Leak", "leak": {"sensors": [], "valves": []}},
         ],
     }
@@ -66,14 +67,58 @@ def test_view_keeps_only_what_a_card_draws():
     assert "power" not in v
 
 
-def test_view_rules_carry_only_modes():
+def test_view_lists_every_rule_with_kind_and_zone():
+    """0.34.0: every rule in plan order; `zoneId` is the stored id (also of a zone that no longer exists) or None; the
+    mode keys of a rule with a mode are unchanged."""
     rules = view.plan_view(_plan())["rules"]
     assert rules == [
-        {"id": "r1", "name": "Hall light", "enabled": False, "button": True,
+        {"id": "r1", "name": "Hall light", "zoneId": "z1", "kind": "motionLight", "enabled": False, "button": True,
          "device": {"id": "on_plan", "name": "on_plan", "entity": None},
          "motionLight": {"light": "on_plan", "sensors": ["s1"]}},
-        {"id": "r2", "name": "Boiler", "button": True, "device": None, "boiler": {"device": "boil"}},
+        {"id": "r2", "name": "Boiler", "zoneId": None, "kind": "boiler", "button": True, "device": None,
+         "boiler": {"device": "boil"}},
+        {"id": "r3", "name": "Cond", "zoneId": "gone", "kind": "condition"},
+        {"id": "r4", "name": "Leak", "zoneId": None, "kind": "leak"},
     ]
+
+
+def test_view_rule_kind_is_the_rule_key_present():
+    keys = ("control", "vent", "boiler", "leak", "timed", "outside", "beurer", "motionLight")
+    plan = {"id": "p", "name": "N", "levels": [],
+            "rules": [{"id": k, "name": k, "zoneId": None, k: {}} for k in keys] + [
+                {"id": "c", "name": "c", "zoneId": None, "inputs": [], "onTrue": [], "onFalse": []}]}
+    assert [(r["id"], r["kind"]) for r in view.plan_view(plan)["rules"]] == [(k, k) for k in keys] + [("c", "condition")]
+
+
+def test_view_of_a_disabled_condition_rule_is_its_name_zone_and_kind_only():
+    plan = {"id": "p", "name": "N", "levels": [], "rules": [
+        {"id": "r", "name": "Night", "zoneId": "z", "enabled": False, "combine": "all", "inputs": [{"source": {"sun": True}}],
+         "gate": {"source": {"device": "d"}}, "onDelay": 5, "offDelay": 60, "onTrue": [{"device": "d", "do": "on"}],
+         "onFalse": [{"device": "d", "do": "off"}]}]}
+    assert view.plan_view(plan)["rules"] == [{"id": "r", "name": "Night", "zoneId": "z", "kind": "condition", "enabled": False}]
+
+
+def test_view_carries_no_rule_configuration():
+    """Review Focus 1: a condition rule with a phone notification and a load control rule with an announcement keep their
+    texts, titles, targets, inputs and actions on the server."""
+    phone = _device("phone-dev", "none", name="Phone", props={"kind": "phone", "notify": "mobile_app_secret_phone"})
+    speaker = _device("speaker-dev", "none", name="Speaker", props={"kind": "speaker"},
+                      bindings={"player": "media_player.secret_player", "voice": "tts.secret_voice"})
+    plan = {"id": "p", "name": "N", "levels": [{"id": "l", "name": "L", "devices": [phone, speaker]}], "rules": [
+        {"id": "c", "name": "Go bathe", "zoneId": None, "combine": "any", "inputs": [{"source": {"device": "secret-input"}}],
+         "onDelay": 0, "offDelay": 0,
+         "onTrue": [{"device": "phone-dev", "do": "notify", "text": "SECRET-TEXT", "title": "SECRET-TITLE"}], "onFalse": []},
+        {"id": "lc", "name": "Auto sound", "zoneId": "z", "combine": "any", "inputs": [], "onDelay": 0, "offDelay": 0,
+         "onTrue": [], "onFalse": [], "gate": {"source": {"device": "secret-gate"}},
+         "control": {"sources": [{"button": "secret-button"}], "on": [{"device": "speaker-dev", "do": "say", "text": "SECRET-SAY"}],
+                     "off": [], "toggle": []}},
+    ]}
+    v = view.plan_view(plan)
+    assert v["rules"] == [{"id": "c", "name": "Go bathe", "zoneId": None, "kind": "condition"},
+                          {"id": "lc", "name": "Auto sound", "zoneId": "z", "kind": "control"}]
+    text = json.dumps(v)
+    for secret in ("SECRET", "secret", "phone-dev", "speaker-dev", "notify", "inputs", "onTrue", "gate"):
+        assert secret not in text, secret
 
 
 def _modes_plan() -> dict:
@@ -105,20 +150,23 @@ def test_view_mode_rules_name_their_device_and_button():
     """Review Focus 5 (server): a device not on the plan keeps its name and entity; an unbound one has no entity; a
     missing one is None. `button` only when the rule can leave auto."""
     rules = {r["id"]: r for r in view.plan_view(_modes_plan())["rules"]}
-    assert list(rules) == ["m1", "m2", "m3", "b1", "b2"]
-    assert rules["m1"] == {"id": "m1", "name": "Kitchen light", "button": True,
+    assert list(rules) == ["m1", "m2", "m3", "b1", "b2", "v1"]
+    mode = {"zoneId": None, "kind": "motionLight"}
+    assert rules["m1"] == {"id": "m1", "name": "Kitchen light", **mode, "button": True,
                            "device": {"id": "lamp", "name": "Lamp", "entity": "light.k"},
                            "motionLight": {"light": "lamp", "sensors": []}}
-    assert rules["m2"] == {"id": "m2", "name": "Hall light",
+    assert rules["m2"] == {"id": "m2", "name": "Hall light", **mode,
                            "device": {"id": "dark", "name": "Dark lamp", "entity": None},
                            "motionLight": {"light": "dark", "sensors": ["s"]}}
     assert rules["m3"]["device"] is None and "button" not in rules["m3"]
-    assert rules["b1"] == {"id": "b1", "name": "Cost effective boiler", "button": True,
+    assert rules["b1"] == {"id": "b1", "name": "Cost effective boiler", "zoneId": None, "kind": "boiler", "button": True,
                            "device": {"id": "boil", "name": "Boiler", "entity": "switch.relay"},
                            "boiler": {"device": "boil"}}
-    assert rules["b2"] == {"id": "b2", "name": "Always boiler",
+    assert rules["b2"] == {"id": "b2", "name": "Always boiler", "zoneId": None, "kind": "boiler",
                            "device": {"id": "boil", "name": "Boiler", "entity": "switch.relay"},
                            "boiler": {"device": "boil"}}
+    # a rule without a mode carries no device and no button
+    assert rules["v1"] == {"id": "v1", "name": "Vent", "zoneId": None, "kind": "vent"}
 
 
 def test_view_lists_the_virtual_switches_in_plan_order():

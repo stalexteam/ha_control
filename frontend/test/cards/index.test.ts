@@ -20,7 +20,7 @@ describe('cards entry', () => {
     vi.resetModules();
     await expect(import('../../src/cards/index')).resolves.toBeDefined();
     expect(ours()).toHaveLength(1);
-    expect(entries()).toHaveLength(3); // other, the Plan card, the Modes and switches card
+    expect(entries()).toHaveLength(4); // other, the Plan card, the Modes and switches card, the Rules card
 
     // the cards bundle does not bring the editor's elements
     expect(customElements.get('plan-studio-panel')).toBeUndefined();
@@ -37,5 +37,17 @@ describe('cards entry', () => {
     vi.resetModules();
     await import('../../src/cards/index');
     expect(entries().filter(e => e.type === 'plan-studio-modes-card')).toHaveLength(1);
+  });
+
+  it('defines the Rules card and its editor and lists it once as "Plan Studio: automations"', async () => {
+    await import('../../src/cards/index');
+    expect(customElements.get('plan-studio-rules-card')).toBeDefined();
+    expect(customElements.get('plan-studio-rules-card-editor')).toBeDefined();
+    const ours = entries().filter(e => e.type === 'plan-studio-rules-card');
+    expect(ours).toEqual([{ type: 'plan-studio-rules-card', name: 'Plan Studio: automations', description: expect.any(String), preview: false }]);
+    expect(ours[0].description.length).toBeGreaterThan(10);
+    vi.resetModules();
+    await import('../../src/cards/index');
+    expect(entries().filter(e => e.type === 'plan-studio-rules-card')).toHaveLength(1);
   });
 });

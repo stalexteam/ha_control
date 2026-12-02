@@ -8,19 +8,24 @@ import { RETRY_MAX, RETRY_MS, RETRY_SLOW_MS } from './rules-feed';
 /** The device a mode rule controls (on the plan or not) with its control entity; `entity` null = unbound. */
 export interface ViewDevice { id: Id; name: string; entity: string | null }
 
+/** A rule's kind: the key of its purpose-built rule, else `condition` (the server's `view.RULE_KINDS`). */
+export type ViewRuleKind = 'condition' | 'control' | 'vent' | 'boiler' | 'leak' | 'timed' | 'outside' | 'beurer' | 'motionLight';
+
 /**
- * A rule with a mode (Light motion control, boiler) as the view carries it: the mode bubbles read its ModeRule part.
- * `button` = a button can take the rule out of auto (absent: always auto); `device` null = the device is missing.
+ * A rule as the view carries it: `zoneId` the stored zone id (also of a zone that no longer exists; null = none) and
+ * `kind` (both absent from a server older than 0.34.0, which listed only the rules with a mode). A rule with a mode
+ * (Light motion control, boiler) adds its ModeRule part (the mode bubbles read it), `button` = a button can take the
+ * rule out of auto (absent: always auto) and `device` (null = the device is missing); other rules have neither.
  */
-export interface ViewRule extends ModeRule { name: string; button?: true; device: ViewDevice | null }
+export interface ViewRule extends ModeRule { name: string; zoneId?: Id | null; kind?: ViewRuleKind; button?: true; device?: ViewDevice | null }
 
 /** A virtual switch of the plan (on the plan or not). */
 export interface ViewSwitch { id: Id; name: string }
 
 /**
  * What a dashboard card may read of a saved plan (the server's `view.plan_view`): the levels with only the devices on
- * the plan, the rules with a mode (`rules`, plan order) and every virtual switch (`switches`, plan order). No power
- * schematic, no other rule configuration.
+ * the plan, every rule (`rules`, plan order: name, zone, kind, the mode part of a rule with a mode) and every virtual
+ * switch (`switches`, plan order). No power schematic, no other rule configuration.
  */
 export interface ViewPlan { id: Id; name: string; revision: number; levels: Level[]; rules: ViewRule[]; switches: ViewSwitch[] }
 

@@ -3,7 +3,8 @@
 // Queries: the panel by scene=&step=&dark=&select=... (see frontend/dev/index.html); render=power for the schematic alone;
 // card=plan for the Plan dashboard card in a 480 px column (with scene=, dark=, title=, editor=1, update=<version>),
 // e.g. node scripts/shot.mjs --size 700x900 card="card=plan&scene=motionlight&dark=0"; card=modes for the Modes and
-// switches card (scene=modes by default), e.g. node scripts/shot.mjs --size 700x900 modes="card=modes&dark=0".
+// switches card (scene=modes by default), e.g. node scripts/shot.mjs --size 700x900 modes="card=modes&dark=0"; card=rules
+// for the Rules card (scene=rules by default; zone=<id or none>, only=problems), e.g. rules="card=rules&dark=0".
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

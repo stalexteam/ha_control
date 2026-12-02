@@ -78,7 +78,7 @@ export function cardViewBox(level: Level): Box | null {
 }
 
 /** The level a card shows: the first by `order` (floors are not built yet); null without levels. */
-function firstLevel(plan: ViewPlan): Level | null {
+export function firstLevel(plan: ViewPlan): Level | null {
   let best: Level | null = null;
   for (const l of plan.levels) if (!best || l.order < best.order) best = l;
   return best;

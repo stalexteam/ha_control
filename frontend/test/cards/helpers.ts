@@ -3,6 +3,7 @@ import '../../src/cards/index';
 import type { HassLike } from '../../src/api';
 import type { PlanStudioPlanCard } from '../../src/cards/plan-card';
 import type { PlanStudioModesCard } from '../../src/cards/modes-card';
+import type { PlanStudioRulesCard } from '../../src/cards/rules-card';
 import type { ViewPlan, ViewSwitch } from '../../src/live/view-feed';
 import type { ModeRule } from '../../src/live/rule-mode';
 import { deviceDefaults, type Device, type DeviceKind, type DeviceProps, type Level } from '../../src/model/types';
@@ -71,9 +72,18 @@ export function dev(id: string, kind: DeviceKind, x: number, y: number, bindings
 /** A 4000 x 3000 room with the devices. */
 export const roomLevel = (devices: Device[], over: Partial<Level> = {}): Level => ({ ...rectRoomLevel(4000, 3000, 200), devices, ...over });
 
-/** A view of the levels; a rule given only with its mode part gets its id as the name and no device. */
+/**
+ * A view of the levels; a rule given only with its mode part gets its id as the name, no zone, the kind of its mode
+ * (else condition) and, with a mode, no device.
+ */
 export const viewPlan = (levels: Level[], rules: ModeRule[] = [], id = 'P1', switches: ViewSwitch[] = []): ViewPlan =>
-  ({ id, name: 'Home', revision: 3, levels, rules: rules.map(r => ({ name: r.id, device: null, ...r })), switches });
+  ({
+    id, name: 'Home', revision: 3, levels, switches,
+    rules: rules.map(r => ({
+      name: r.id, zoneId: null, kind: r.motionLight ? 'motionLight' : r.boiler ? 'boiler' : 'condition',
+      ...(r.motionLight || r.boiler ? { device: null } : {}), ...r,
+    })),
+  });
 
 /** A view frame with the bundle's own version (no reload line) unless another is given. */
 export const frame = (plan: ViewPlan | null, version: string = __PLAN_STUDIO_VERSION__) => ({ plan, version });
@@ -87,6 +97,15 @@ export const flush = () => new Promise<void>(r => setTimeout(r, 0));
 export async function mountCard(hass: HassLike | undefined, config: Record<string, unknown> = {}): Promise<PlanStudioPlanCard> {
   const el = document.createElement('plan-studio-plan-card');
   el.setConfig({ type: 'custom:plan-studio-plan-card', ...config });
+  if (hass) el.hass = hass;
+  document.body.appendChild(el);
+  await el.updateComplete;
+  return el;
+}
+
+export async function mountRulesCard(hass: HassLike | undefined, config: Record<string, unknown> = {}): Promise<PlanStudioRulesCard> {
+  const el = document.createElement('plan-studio-rules-card');
+  el.setConfig({ type: 'custom:plan-studio-rules-card', ...config });
   if (hass) el.hass = hass;
   document.body.appendChild(el);
   await el.updateComplete;

@@ -1,9 +1,13 @@
 import { html, nothing, type TemplateResult } from 'lit';
-import { isAnnounce, type Id, type Level, type Rule } from '../model/types';
+import type { Id, Level, Rule } from '../model/types';
 import type { Selection } from '../editor/tools/types';
-import { keptOn, motionModeLast, switchedElsewhere, type RuleLast, type RuleTrace } from '../live/rules-feed';
+import type { RuleTrace } from '../live/rules-feed';
+import { traceLastText, traceStatusText, unknownInputsText, verdictOf } from '../live/rule-text';
 import { ruleEqual, rulesFor } from '../model/rules';
 import { t } from '../i18n';
+
+// The row wording lives in live/rule-text.ts (the dashboard cards share it); the panel's modules keep importing it here.
+export { clock, lastFlowLine, lastText } from '../live/rule-text';
 
 export interface RulesPanelOpts {
   level: Level;
@@ -21,45 +25,17 @@ export interface RulesPanelOpts {
   onDelete(ruleId: Id): void;
 }
 
-/** 21:43 from epoch ms, in the viewer's locale. */
-export function clock(at: number): string {
-  try { return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); } catch { return ''; }
-}
-
-/**
- * "closed Water valve 21:43", with the failure after it when the call failed. An entry the rule did not send (a timed
- * switch's `sent: false`) is never worded as a command: "Vent switched off elsewhere 21:46" / "Vent already on 21:50" /
- * "Vent kept on by WC vent 21:52".
- */
-export function lastText(l: RuleLast, motionLight = false): string {
-  const mode = motionLight ? motionModeLast(l) : undefined;
-  if (mode) return t(`motionLight.row.${mode}`).replace('{target}', () => l.target).replace('{s}', l.action).replace('{at}', clock(l.at)).trim();
-  if (keptOn(l)) return t('rules.last.kept').replace('{target}', () => l.target).replace('{reason}', () => l.reason).replace('{at}', clock(l.at)).trim();
-  if (l.sent === false) {
-    return t(switchedElsewhere(l) ? 'rules.last.elsewhere' : 'rules.last.already')
-      .replace('{target}', () => l.target).replace('{s}', l.action).replace('{at}', clock(l.at)).trim();
-  }
-  // An announcement: "Speaker: said 21:43" (the target is where it went).
-  const base = isAnnounce(l.action) ? `${l.target}: ${t(`rules.did.${l.action}`)} ${clock(l.at)}`.trim() : `${t(`rules.did.${l.action}`)} ${l.target} ${clock(l.at)}`.trim();
-  return l.error ? `${base}: ${l.error}` : base;
-}
-
-/** The last line of a purpose-built diagram's device block: "last: turned on 21:43" or "last: kept on by WC vent 21:52". */
-export function lastFlowLine(l: RuleLast): string {
-  if (keptOn(l)) return t('vent.flow.kept').replace('{reason}', () => l.reason).replace('{at}', clock(l.at));
-  return t('vent.flow.last').replace('{did}', t(`rules.did.${l.action}`)).replace('{at}', clock(l.at));
-}
-
-/** The status words of a row: "OK", "Waiting for data", "Error: device missing", "Disabled", or why there is no trace. */
+/** The status words of a row: the trace's (see traceStatusText), or why there is no trace. */
 function statusText(r: Rule, tr: RuleTrace | undefined, o: RulesPanelOpts): string {
   if (!tr) return r.enabled === false ? t('rules.status.disabled') : o.live ? t('rules.unsaved') : t('rules.noTrace');
-  return tr.status === 'error' && tr.reason ? `${t('rules.status.error')}: ${tr.reason}` : t(`rules.status.${tr.status}`);
+  return traceStatusText(tr);
 }
 
 function row(r: Rule, orphan: boolean, o: RulesPanelOpts): TemplateResult {
   const tr = o.trace(r.id);
-  const verdict = tr?.verdict === true ? 'true' : tr?.verdict === false ? 'false' : 'unknown';
+  const verdict = verdictOf(tr);
   const unknown = tr?.unknownInputs ?? 0;
+  const last = tr ? traceLastText(tr) : null;
   const saved = o.saved(r.id);
   const changed = !!saved && !ruleEqual(saved, r);
   return html`
@@ -70,8 +46,8 @@ function row(r: Rule, orphan: boolean, o: RulesPanelOpts): TemplateResult {
         <span class="rname">${r.name}${orphan ? html` <span class="orphan">(${t('rules.orphan')})</span>` : nothing}</span>
         <span class="rstatus ${tr?.status ?? ''}">${statusText(r, tr, o)}</span>
         ${changed ? html`<span class="runsaved">${t('rules.unsavedChanges')}</span>` : nothing}
-        ${unknown > 0 ? html`<span class="rwarn">${unknown === 1 ? t('rules.unknown1') : t('rules.unknownN').replace('{n}', String(unknown))}</span>` : nothing}
-        ${tr?.last ? html`<span class="rlast">${lastText(tr.last, !!tr.motionLight)}</span>` : nothing}
+        ${unknown > 0 ? html`<span class="rwarn">${unknownInputsText(unknown)}</span>` : nothing}
+        ${last !== null ? html`<span class="rlast">${last}</span>` : nothing}
       </div>
       <div class="ractions">
         <button class="btn" data-action="rule-edit" @click=${() => o.onEdit(r.id)}>${t('rules.edit')}</button>

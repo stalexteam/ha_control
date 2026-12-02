@@ -30,10 +30,14 @@ const ROW_PX = 56;
 /** A rule's name for a row and a failure line: its own, else its device's, else its id. */
 const ruleLabel = (rule: ViewRule): string => rule.name || rule.device?.name || rule.id;
 
-/** Every row a plan can show, in card order: the rules with a mode, then the virtual switches, each in plan order. */
+/**
+ * Every row a plan can show, in card order: the rules with a mode (the view lists every rule: only those carrying
+ * `motionLight` or `boiler`), then the virtual switches, each in plan order.
+ */
 export function planRows(plan: ViewPlan): ModesRow[] {
   return [
-    ...(plan.rules ?? []).map((rule): ModesRow => ({ kind: 'rule', id: rule.id, name: ruleLabel(rule), rule })),
+    ...(plan.rules ?? []).filter(rule => rule.motionLight || rule.boiler)
+      .map((rule): ModesRow => ({ kind: 'rule', id: rule.id, name: ruleLabel(rule), rule })),
     ...(plan.switches ?? []).map((s): ModesRow => ({ kind: 'switch', id: s.id, name: s.name })),
   ];
 }

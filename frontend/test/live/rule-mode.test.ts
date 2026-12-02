@@ -43,6 +43,12 @@ describe('ruleModeBubbles', () => {
     expect(ruleModeBubbles(rules, traces, 'L')).toEqual([{ text: 'auto: on', tone: 'mode', id: 'mode:a' }]);
     expect(ruleModeBubbles(rules, traces, 'B')).toEqual([{ text: 'auto: on', tone: 'mode', id: 'mode:b' }]);
   });
+  it('the view\'s rules without a mode (0.34.0 lists every rule) give no bubble, whatever their trace says', () => {
+    const rules: ModeRule[] = [{ id: 'cond' }, { id: 'vent' }, { id: 'a', motionLight: { light: 'L', sensors: ['m'] } }];
+    const traces = of({ cond: mlTrace('auto', true), vent: bTrace('auto', 'heating'), a: mlTrace('auto', false) });
+    expect(ruleModeBubbles(rules, traces, 'L')).toEqual([{ text: 'auto: off', tone: 'mode', id: 'mode:a' }]);
+    expect(ruleModeBubbles(rules, traces, 'B')).toEqual([]);
+  });
   it('two rules on one device give two bubbles in rule order', () => {
     const r = ruleModeBubbles([ml('a'), ml('c')], of({ a: mlTrace('auto', false), c: mlTrace('auto', true) }), 'L');
     expect(r.map(b => b.text)).toEqual(['auto: off', 'auto: on']);

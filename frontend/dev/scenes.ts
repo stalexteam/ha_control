@@ -727,6 +727,41 @@ const MODES_RULES: Record<string, RuleTrace> = {
 };
 
 /**
+ * Scene `rules` (the default of `card=rules`): the motion light room with every row kind of the Rules card. Zone Main:
+ * Leak Main -> valve (OK, closed the valve), Light on motion (waiting: 2 inputs without data), Outside light Main,
+ * Vent Main, Light motion control Main (manual by its button); zone Yard: Porch lamp (error: target unavailable, its
+ * last call failed); no zone: Night mode (disabled), Wake (load control, OK) and Old hall rule (its zone was deleted).
+ */
+function rulesCardPlan(): Plan {
+  const p = motionLightPlan();
+  const fixed = { combine: 'any' as const, inputs: [], onDelay: 0, offDelay: 0, onTrue: [], onFalse: [] };
+  p.rules!.push(
+    { id: 'rule-porch', name: 'Porch lamp', zoneId: 'z-yard', ...fixed, inputs: [{ source: { daylight: 'd-lux', is: 'night' } }],
+      onTrue: [{ device: 'd-light', do: 'on' }], onFalse: [{ device: 'd-light', do: 'off' }] },
+    { id: 'rule-night', name: 'Night mode', zoneId: null, enabled: false, ...fixed, inputs: [{ source: { time: { from: '23:00', to: '06:00' } } }] },
+    { id: 'rule-wake', name: 'Wake', zoneId: null, ...fixed,
+      control: { sources: [{ button: 'd-button-ml' }], on: [], off: [], toggle: [{ device: 'd-light', do: 'toggle' }] } },
+    { id: 'rule-old', name: 'Old hall rule', zoneId: 'z-removed', ...fixed, inputs: [{ source: { device: 'd-motion' } }],
+      onTrue: [{ device: 'd-light', do: 'on' }] },
+  );
+  return p;
+}
+const RULES_CARD_RULES: Record<string, RuleTrace> = {
+  ...ROOM_RULES,
+  'rule-motion': { ...ROOM_RULES['rule-motion'], unknownInputs: 2, inputs: [
+    { label: 'Motion sensor', value: null, detail: 'unavailable' }, { label: 'Socket', value: null, detail: 'unavailable' }] },
+  'rule-ml': MOTION_LIGHT_MANUAL,
+  'rule-porch': {
+    status: 'error', reason: 'target unavailable', verdict: true, unknownInputs: 0, inputs: [{ label: 'Light sensor', value: true, detail: 'night, 5 lx' }],
+    last: { action: 'on', target: 'Ceiling light', at: at(21, 30), reason: 'became true: Light sensor night, 5 lx', error: 'target unavailable' },
+  },
+  'rule-night': { status: 'disabled', verdict: null, unknownInputs: 0, inputs: [] },
+  'rule-wake': { status: 'ok', verdict: null, unknownInputs: 0, inputs: [{ label: 'Button hall', value: null, detail: '', gives: 'toggle' }],
+    last: { action: 'off', target: 'Ceiling light', at: at(7, 2), reason: 'Button hall: toggle' } },
+  'rule-old': { status: 'ok', verdict: false, unknownInputs: 0, inputs: [{ label: 'Motion sensor', value: false, detail: 'clear' }] },
+};
+
+/**
  * Scene `control`: the `timed` room plus the smart button "Button hall" (toggle) and a load control rule `rule-control`
  * "Load control Main": sources Button hall (gives toggle), Switch hall (a wall switch input) and Held motion; gate
  * Daylight dark; When on: Ceiling light, Vent; When off: Ceiling light, Vent, Water valve close; When toggle: Socket.
@@ -1016,6 +1051,7 @@ export const SCENES: Record<string, Scene> = {
     plans: [modesPlan()], rulesFrame: MODES_RULES, virtualStates: { 'd-sleep': 'on', 'd-guests': 'off' },
     states: { 'light.wc': { state: 'unavailable', last_changed: new Date().toISOString(), attributes: {} }, 'light.balcony': { state: 'off', last_changed: new Date().toISOString(), attributes: {} } },
   },
+  rules: { plans: [rulesCardPlan()], rulesFrame: RULES_CARD_RULES },
   announce: { plans: [announcePlan()], rulesFrame: { ...BOILER_RULES, 'rule-announce': ANNOUNCE_TRACE } },
   beurer: { plans: [beurerPlan()], rulesFrame: BEURER_RULES },
   'beurer-cycle': { plans: [beurerPlan()], rulesFrame: { ...ROOM_RULES, 'rule-beurer': beurerTrace({ cycleAt: undefined, pausedUntil: Date.now() + 3_000, heater: 'off' }) } },

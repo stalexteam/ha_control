@@ -31,10 +31,13 @@ const fail = (code: string, message: string) => Promise.reject({ code, message }
 declare const __PLAN_STUDIO_VERSION__: string | undefined;
 const BUNDLE_VERSION = typeof __PLAN_STUDIO_VERSION__ === 'string' ? __PLAN_STUDIO_VERSION__ : '';
 
+/** The keys of the purpose-built rules (the server's `view.RULE_KINDS`); none of them = a condition rule. */
+const RULE_KINDS = ['control', 'vent', 'boiler', 'leak', 'timed', 'outside', 'beurer', 'motionLight'] as const;
+
 /**
- * The server's `view.plan_view` of a stored plan: devices on the plan only; the rules with a mode (name, the mode part,
- * `button` when a button can leave auto, the controlled device looked up among all devices with its control entity) and
- * every virtual switch.
+ * The server's `view.plan_view` of a stored plan: devices on the plan only; every rule (name, zone, kind; a rule with a
+ * mode adds the mode part, `button` when a button can leave auto and the controlled device looked up among all devices
+ * with its control entity) and every virtual switch.
  */
 function cardView(plan: Plan): ViewPlan {
   const every = plan.levels.flatMap(l => l.devices ?? []);
@@ -45,13 +48,18 @@ function cardView(plan: Plan): ViewPlan {
   };
   const rules: ViewRule[] = [];
   for (const r of plan.rules ?? []) {
-    const off = r.enabled === false ? { enabled: false as const } : {};
+    const base: ViewRule = {
+      id: r.id, name: r.name, zoneId: r.zoneId, kind: RULE_KINDS.find(k => r[k] !== undefined) ?? 'condition',
+      ...(r.enabled === false ? { enabled: false as const } : {}),
+    };
     if (r.motionLight) {
-      rules.push({ id: r.id, name: r.name, ...off, ...(r.motionLight.buttons.length ? { button: true as const } : {}),
+      rules.push({ ...base, ...(r.motionLight.buttons.length ? { button: true as const } : {}),
         device: device(r.motionLight.light), motionLight: { light: r.motionLight.light, sensors: r.motionLight.sensors } });
     } else if (r.boiler) {
-      rules.push({ id: r.id, name: r.name, ...off, ...(r.boiler.button ? { button: true as const } : {}),
+      rules.push({ ...base, ...(r.boiler.button ? { button: true as const } : {}),
         device: device(r.boiler.device), boiler: { device: r.boiler.device } });
+    } else {
+      rules.push(base);
     }
   }
   return structuredClone({

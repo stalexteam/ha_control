@@ -193,6 +193,16 @@ describe('Modes card: rows', () => {
     expect(rowIds(el)).toEqual(['v-guests']);
   });
 
+  it('the view\'s rules without a mode (0.34.0 lists every rule) give no row and start no rules feed', async () => {
+    const cond: ViewRule = { id: 'r-cond', name: 'Leak Main', zoneId: null, kind: 'condition' };
+    const vent: ViewRule = { id: 'r-vent', name: 'Vent', zoneId: 'z1', kind: 'vent', enabled: false };
+    const { el } = await shown({ rules: [cond, KITCHEN, vent] });
+    expect(rowIds(el)).toEqual(['r-kitchen', 'v-sleep', 'v-guests']);
+    const only = await shown({ rules: [cond, vent], switches: [] });
+    expect(message(only.el)).toBe('Nothing to show: no automation with a mode and no virtual switch');
+    expect(only.c.of(RULES)).toHaveLength(0);
+  });
+
   it('hide: the listed rules and switches are not shown; an id that does not exist does no harm', async () => {
     const { el } = await shown({ config: { hide: ['r-hall', 'v-sleep', 'gone', 7] } });
     expect(rowIds(el)).toEqual(['r-kitchen', 'r-wc', 'r-bal', 'r-boiler', 'v-guests']);
