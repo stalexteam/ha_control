@@ -57,7 +57,7 @@ def _plan() -> dict:
 
 def test_view_keeps_only_what_a_card_draws():
     v = view.plan_view(_plan())
-    assert set(v) == {"id", "name", "revision", "levels", "rules"}
+    assert set(v) == {"id", "name", "revision", "levels", "rules", "switches"}
     assert (v["id"], v["name"], v["revision"]) == ("p1", "Home", 7)
     level = v["levels"][0]
     assert set(level) == {"id", "name", "kind", "order", "nodes", "walls", "openings", "zones", "devices"}
@@ -69,9 +69,73 @@ def test_view_keeps_only_what_a_card_draws():
 def test_view_rules_carry_only_modes():
     rules = view.plan_view(_plan())["rules"]
     assert rules == [
-        {"id": "r1", "enabled": False, "motionLight": {"light": "on_plan", "sensors": ["s1"]}},
-        {"id": "r2", "boiler": {"device": "boil"}},
+        {"id": "r1", "name": "Hall light", "enabled": False, "button": True,
+         "device": {"id": "on_plan", "name": "on_plan", "entity": None},
+         "motionLight": {"light": "on_plan", "sensors": ["s1"]}},
+        {"id": "r2", "name": "Boiler", "button": True, "device": None, "boiler": {"device": "boil"}},
     ]
+
+
+def _modes_plan() -> dict:
+    """Two levels; the boiler and a virtual switch are not on the plan; one light is unbound."""
+    lamp = _device("lamp", "free", name="Lamp", bindings={"control": "light.k"})
+    dark = _device("dark", "wall", name="Dark lamp")  # no control entity
+    boil = _device("boil", "none", name="Boiler", props={"kind": "equipment"}, bindings={"control": "switch.relay"})
+    sleep = _device("sleep", "none", name="Sleep", props={"kind": "virtual_switch"},
+                    bindings={"control": "virtual.sleep"})
+    away = _device("away", "free", name="Away", props={"kind": "virtual_switch"}, bindings={"control": "virtual.away"})
+    return {
+        "id": "p1", "name": "Home", "revision": 3,
+        "levels": [
+            {"id": "l1", "name": "Ground", "devices": [lamp, sleep, dark]},
+            {"id": "l2", "name": "Cellar", "devices": [boil, away]},
+        ],
+        "rules": [
+            {"id": "m1", "name": "Kitchen light", "motionLight": {"light": "lamp", "sensors": [], "buttons": ["b1"]}},
+            {"id": "m2", "name": "Hall light", "motionLight": {"light": "dark", "sensors": ["s"], "buttons": []}},
+            {"id": "m3", "name": "Gone light", "motionLight": {"light": "nope", "sensors": []}},
+            {"id": "b1", "name": "Cost effective boiler", "boiler": {"device": "boil", "button": "b2"}},
+            {"id": "b2", "name": "Always boiler", "boiler": {"device": "boil"}},
+            {"id": "v1", "name": "Vent", "vent": {}},
+        ],
+    }
+
+
+def test_view_mode_rules_name_their_device_and_button():
+    """Review Focus 5 (server): a device not on the plan keeps its name and entity; an unbound one has no entity; a
+    missing one is None. `button` only when the rule can leave auto."""
+    rules = {r["id"]: r for r in view.plan_view(_modes_plan())["rules"]}
+    assert list(rules) == ["m1", "m2", "m3", "b1", "b2"]
+    assert rules["m1"] == {"id": "m1", "name": "Kitchen light", "button": True,
+                           "device": {"id": "lamp", "name": "Lamp", "entity": "light.k"},
+                           "motionLight": {"light": "lamp", "sensors": []}}
+    assert rules["m2"] == {"id": "m2", "name": "Hall light",
+                           "device": {"id": "dark", "name": "Dark lamp", "entity": None},
+                           "motionLight": {"light": "dark", "sensors": ["s"]}}
+    assert rules["m3"]["device"] is None and "button" not in rules["m3"]
+    assert rules["b1"] == {"id": "b1", "name": "Cost effective boiler", "button": True,
+                           "device": {"id": "boil", "name": "Boiler", "entity": "switch.relay"},
+                           "boiler": {"device": "boil"}}
+    assert rules["b2"] == {"id": "b2", "name": "Always boiler",
+                           "device": {"id": "boil", "name": "Boiler", "entity": "switch.relay"},
+                           "boiler": {"device": "boil"}}
+
+
+def test_view_lists_the_virtual_switches_in_plan_order():
+    v = view.plan_view(_modes_plan())
+    assert v["switches"] == [{"id": "sleep", "name": "Sleep"}, {"id": "away", "name": "Away"}]
+    # the levels still carry only the devices on the plan
+    assert [d["id"] for d in v["levels"][0]["devices"]] == ["lamp", "dark"]
+    assert [d["id"] for d in v["levels"][1]["devices"]] == ["away"]
+
+
+def test_view_device_entries_are_copies():
+    plan = _modes_plan()
+    before = copy.deepcopy(plan)
+    v = view.plan_view(plan)
+    v["rules"][0]["device"]["name"] = "x"
+    v["switches"][0]["name"] = "y"
+    assert plan == before
 
 
 def test_view_is_a_deep_copy():
@@ -86,7 +150,7 @@ def test_view_is_a_deep_copy():
 
 def test_view_of_a_bare_plan():
     v = view.plan_view({"id": "p", "name": "N", "levels": []})
-    assert v == {"id": "p", "name": "N", "revision": 0, "levels": [], "rules": []}
+    assert v == {"id": "p", "name": "N", "revision": 0, "levels": [], "rules": [], "switches": []}
 
 
 def test_summaries():

@@ -1814,3 +1814,62 @@ def test_a_broken_rule_with_a_button_in_stored_auto_still_releases_the_relay_on_
     assert w.engine.snapshot("p")["r"]["reason"] == "device missing" and w.calls == []
     w.engine.load_plans([boiler_plan([], devices=[NOPOWER, BUTTON, WALL])])
     assert w.calls == [OFF]
+
+
+# --- screen mode buttons (spec modes card §4.2) ------------------------------------------------------
+
+def screen(w, what, rid="r"):
+    """A dashboard card's mode button: "auto" or "manual"."""
+    return w.engine.screen_press("p", rid, what)
+
+
+def test_screen_manual_keeps_the_relay_and_screen_auto_enters_auto():
+    w = heating()
+    assert screen(w, "manual") is None
+    b = w.b()
+    assert w.calls == [] and b["mode"] == "manual" and b["phase"] is None and b["relay"] == "on"
+    assert w.saved[-1] == {"p": {"r": "manual"}}
+    w.advance(w.t + 3600)
+    assert w.calls == [] and w.b()["mode"] == "manual"
+    assert screen(w, "auto") is None
+    assert w.calls == [] and w.b()["mode"] == "auto" and w.saved[-1] == {"p": {"r": "auto"}}
+    w = loaded()  # manual with the relay off: auto switches it on, as the button's Auto action
+    assert screen(w, "auto") is None
+    assert w.calls == [ON] and w.b()["mode"] == "auto" and w.b()["phase"] == "heating"
+
+
+def test_screen_manual_without_relay_data_is_unavailable():
+    w = loaded(switch__relay="unavailable")
+    before = w.engine.snapshot("p")
+    saved = list(w.saved)
+    assert screen(w, "manual") == "unavailable"
+    assert w.engine.snapshot("p") == before and w.calls == [] and w.saved == saved
+
+
+def test_screen_press_on_a_boiler_without_a_button_disabled_or_broken_is_refused():
+    """Review Focus 3."""
+    for rules in ([boiler_rule(button=None)], [boiler_rule(enabled=False)], [boiler_rule(button="nope")]):
+        w = loaded(rules)
+        w.calls.clear()
+        before, saved = w.engine.snapshot("p"), list(w.saved)
+        for what in ("auto", "manual"):
+            assert screen(w, what) == "not_allowed", (rules, what)
+        assert w.engine.snapshot("p") == before and w.calls == [] and w.saved == saved
+    w = BWorld()
+    w.engine.load_plans([boiler_plan()], boot=True)
+    assert screen(w, "auto") == "not_ready" and w.calls == []
+
+
+def test_screen_press_on_a_boiler_equals_the_button_intent():
+    cases = [
+        (heating, "manual", "on"),  # auto -> manual, the relay on
+        (loaded, "manual", "off"),  # manual while manual
+        (loaded, "auto", None),  # manual -> auto
+        (heating, "auto", None),  # auto while auto
+    ]
+    for n, (setup, what, value) in enumerate(cases):
+        a, b = setup(), setup()
+        assert screen(a, what) is None, n
+        b.press("auto") if what == "auto" else b.press("set", value)
+        assert a.calls == b.calls and a.saved == b.saved, n
+        assert a.engine.snapshot("p") == b.engine.snapshot("p"), n

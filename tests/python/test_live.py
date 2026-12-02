@@ -1463,6 +1463,7 @@ OPEN_TO_ALL = [
     ("plan_studio/rules/subscribe", {"plan_id": "p1"}),
     ("plan_studio/virtual/subscribe", {"plan_id": "p1"}),
     ("plan_studio/device/command", {"plan_id": "p1", "device_id": "sw", "do": "toggle"}),
+    ("plan_studio/rule/press", {"plan_id": "p1", "rule_id": "r1", "do": "auto"}),
 ]
 
 
@@ -4252,3 +4253,56 @@ def test_device_command_is_open_to_every_user_and_answers_the_error_codes(env):
             schema({"type": "plan_studio/device/command", "plan_id": "p1", "device_id": "sw", "do": "open"})
 
     asyncio.run(go())
+
+
+def test_rule_press_is_open_to_every_user_and_answers_the_error_codes(env):
+    """Spec modes card §4.2: a dashboard card's mode button; the engine's screen_press does the work."""
+    import voluptuous as vol
+
+    async def go():
+        hass = FakeHass()
+        live = await _mstart(env, hass, light="on")
+        hass.data["plan_studio"]["live"] = live
+        sent = []
+        conn = types.SimpleNamespace(
+            user=types.SimpleNamespace(is_admin=False, id="u7", permissions=_Perms(True)),
+            send_result=lambda i, r=None: sent.append(("result", i, r)),
+            send_error=lambda i, code, text: sent.append(("error", i, code, text)),
+        )
+        cmd = env.cmds["plan_studio/rule/press"]
+
+        async def press(n, rule_id, do):
+            call = cmd(hass, conn, {"id": n, "plan_id": "p1", "rule_id": rule_id, "do": do})
+            if asyncio.iscoroutine(call):
+                await call
+
+        await press(1, "r1", "manual")
+        await asyncio.gather(*hass.tasks)
+        assert sent == [("result", 1, {})] and hass.services.calls == []
+        assert live.engine.snapshot("p1")["r1"]["motionLight"]["mode"] == "manual"
+        (_key, saved), = _msaves()
+        assert saved["p1"]["r1"]["mode"] == "manual"
+        sent.clear()
+        await press(2, "nope", "auto")
+        hass.states.d["light.k"] = "unavailable"
+        await press(3, "r1", "manual")
+        await press(4, "r1", "auto")
+        hass.data["plan_studio"].pop("live")
+        await press(5, "r1", "manual")
+        assert [s[:3] for s in sent] == [("error", 2, "not_found"), ("error", 3, "unavailable"), ("result", 4, {}),
+                                         ("error", 5, "not_loaded")]
+        assert all(isinstance(s[3], str) and s[3] for s in sent if s[0] == "error")
+        assert live.engine.snapshot("p1")["r1"]["motionLight"]["mode"] == "auto"
+        schema = vol.Schema(env.schemas["plan_studio/rule/press"])
+        schema({"type": "plan_studio/rule/press", "plan_id": "p1", "rule_id": "r1", "do": "auto"})
+        with pytest.raises(vol.Invalid):
+            schema({"type": "plan_studio/rule/press", "plan_id": "p1", "rule_id": "r1", "do": "toggle"})
+
+    asyncio.run(go())
+
+
+def test_every_websocket_command_is_registered(env):
+    got = []
+    env.ws.websocket_api.async_register_command = lambda hass, fn: got.append(fn)
+    env.ws.async_register(FakeHass())
+    assert env.ws.ws_rule_press in got and len(got) == len(set(got)) == len(env.cmds)

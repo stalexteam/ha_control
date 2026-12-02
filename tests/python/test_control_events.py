@@ -352,3 +352,31 @@ def test_a_boiler_without_a_button_gives_no_events():
     w.press("bb", "auto")  # not its button
     assert said(w) == [] and w.tr("boiler")["boiler"]["mode"] == "auto"
     assert w.calls == [RELAY_ON, RELAY_ON]
+
+
+# --- 0.33.0: screen mode buttons give the same events as the rule's button (spec modes card §4.2) ---------------
+
+def test_a_screen_press_gives_the_mode_events_once():
+    """Review Focus 4: a screen Auto runs a Load control rule listening to the auto event once; Auto while auto and
+    Manual while manual give none."""
+    def screen(rid, what):
+        assert w.engine.screen_press("p", rid, what) is None
+
+    w = loaded([light("m1"), boiler(), lc("a", [ev("m1", "auto"), ev("boiler", "auto")], on=[PLAY]),
+                lc("man", [ev("m1", "manual"), ev("boiler", "manual")], on=[SAY])])
+    screen("m1", "manual")
+    assert said(w) == [SPEAK]
+    screen("m1", "manual")
+    assert said(w) == [SPEAK]
+    screen("m1", "auto")
+    assert said(w) == [SPEAK, SOUND]
+    screen("m1", "auto")
+    assert said(w) == [SPEAK, SOUND]
+    assert w.tr("a")["control"]["event"]["origin"] == {"rule": "m1", "what": "auto"}
+    screen("boiler", "auto")  # the boiler starts in manual
+    assert said(w) == [SPEAK, SOUND, SOUND]
+    screen("boiler", "auto")
+    screen("boiler", "manual")
+    assert said(w) == [SPEAK, SOUND, SOUND, SPEAK]
+    screen("boiler", "manual")
+    assert said(w) == [SPEAK, SOUND, SOUND, SPEAK]

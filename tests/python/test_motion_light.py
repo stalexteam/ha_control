@@ -3077,3 +3077,109 @@ def test_the_stuck_wake_ends_with_disable_delete_and_unload():
     w = lit()
     w.engine.load_plans([], unload=True)
     assert w.pending() == []
+
+
+# --- screen mode buttons (spec modes card §4.2) ------------------------------------------------------
+
+def screen(w, what, rid="m"):
+    """A dashboard card's mode button: "auto" or "manual"."""
+    return w.engine.screen_press("p", rid, what)
+
+
+def test_screen_manual_keeps_the_light_and_screen_auto_decides_at_once():
+    """Review Focus 1: manual commands nothing and the light stays on after the motion ends; auto decides at once."""
+    w = lit([ml_rule(buttons=("btn",))])
+    assert screen(w, "manual") is None
+    t = w.tr()
+    assert w.calls == [] and t["motionLight"]["mode"] == "manual" and t["verdict"] is None
+    assert t["last"] == {"action": "on", "target": "Lamp", "at": T0 * 1000, "reason": "button: manual", "sent": False}
+    assert w.saved[-1] == {"p": {"m": {"mode": "manual", "since": T0, "by": "button"}}}
+    w.pir("off")
+    w.advance(T0 + 3600)
+    assert w.calls == [] and w.ml()["mode"] == "manual"
+    assert screen(w, "auto") is None
+    t = w.tr()
+    assert w.calls == [OFF] and t["verdict"] is False and t["motionLight"]["mode"] == "auto"
+    assert t["last"]["reason"] == "back to auto: no motion"
+    assert w.saved[-1] == {}
+
+
+def test_screen_manual_with_the_light_off_keeps_it_off():
+    w = loaded([ml_rule(buttons=("btn",))])
+    assert screen(w, "manual") is None
+    w.pir("on")
+    t = w.tr()
+    assert w.calls == [] and t["motionLight"]["mode"] == "manual" and t["last"]["action"] == "off"
+
+
+def test_screen_manual_without_light_data_is_unavailable():
+    """Review Focus 2: nothing changes. An unbound light has no data either (also for auto: its button does nothing)."""
+    w = loaded([ml_rule(buttons=("btn",))], light__k="unavailable")
+    before = w.tr()
+    assert screen(w, "manual") == "unavailable"
+    assert w.tr() == before and w.calls == [] and w.saved == [] and w.ml()["mode"] == "auto"
+    assert screen(w, "auto") is None  # auto needs no state to keep (as its button)
+    w = loaded([ml_rule(buttons=("btn",), light="sockx")])
+    before = w.tr()
+    for what in ("manual", "auto"):
+        assert screen(w, what) == "unavailable"
+    assert w.tr() == before and w.calls == [] and w.saved == []
+
+
+def test_screen_press_refused_changes_nothing():
+    """Review Focus 3: a rule without a mode button, a disabled or broken one, another kind: not_allowed; an unknown
+    rule: not_found; while HA starts: not_ready."""
+    vent = rule("v", [], name="Vent", on_true=[("lamp2", "on")], on_false=[("lamp2", "off")],
+                vent={"sensor": "c1", "than": "c2", "above": 9, "below": 5})
+    rules = [ml_rule("none"), ml_rule("off", buttons=("btn",), enabled=False), ml_rule("broken", buttons=("pir1",)),
+             vent, timed_rule()]
+    w = loaded(rules)
+    w.calls.clear()
+    before = w.engine.snapshot("p")
+    for rid in ("none", "off", "broken", "v", "t"):
+        for what in ("auto", "manual"):
+            assert screen(w, what, rid) == "not_allowed", (rid, what)
+    assert screen(w, "manual", "nope") == "not_found"
+    assert screen(w, "kick", "none") == "not_allowed"
+    assert w.engine.snapshot("p") == before and w.calls == [] and w.saved == []
+    w = MWorld(light__k="on")
+    w.load([ml_rule(buttons=("btn",))], boot=True)
+    for what in ("auto", "manual"):
+        assert screen(w, what) == "not_ready"
+    assert w.calls == [] and w.saved == []
+    w.engine.started()
+    assert screen(w, "manual") is None and w.ml()["mode"] == "manual"
+
+
+def test_screen_press_equals_the_button_intent():
+    """A screen press runs the button intent's code: auto = the Auto action, manual = set to the light's state."""
+    def manual_on():
+        w = loaded([ml_rule(buttons=("btn",))])
+        w.press("btn", "toggle")
+        w.light("on", own=True)
+        return w
+
+    def with_consumer():
+        w = loaded([ml_rule(buttons=("btn",)), consumer_rule()])
+        w.pir("on")
+        w.light("on", own=True)
+        w.set("light.k2", "on", own=True)
+        w.calls.clear()
+        assert w.tr("c")["inputs"][0]["value"] is True
+        return w
+
+    cases = [
+        (lambda: lit([ml_rule(buttons=("btn",))]), "manual", "on"),  # auto -> manual, the light on
+        (lambda: loaded([ml_rule(buttons=("btn",))]), "manual", "off"),  # auto -> manual, the light off
+        (manual_on, "manual", "on"),  # manual while manual
+        (lambda: lit([ml_rule(buttons=("btn",))]), "auto", None),  # auto while auto
+        (manual_on, "auto", None),  # manual -> auto
+        (with_consumer, "manual", "on"),  # its consumer follows
+    ]
+    for n, (setup, what, value) in enumerate(cases):
+        a, b = setup(), setup()
+        assert screen(a, what) is None, n
+        b.press("btn", "auto") if what == "auto" else b.press("btn", "set", value)
+        assert a.calls == b.calls and a.saved == b.saved, n
+        assert a.engine.snapshot("p") == b.engine.snapshot("p"), n
+    assert a.tr("c")["inputs"][0]["value"] is None  # the last case: the consumer followed the manual rule

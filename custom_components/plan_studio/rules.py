@@ -2775,13 +2775,7 @@ class RuleEngine:
                 if key[0] != plan_id or container_id not in m.buttons or not rule.enabled or m.missing or m.eid is None \
                         or self._booting:
                     continue
-                was = rule.verdict
-                if self._motion_press(rule, intent):
-                    if container_id in m.relays:  # the light's own relay: the change behind this intent is the press
-                        m.seen = m.state(self._lookup)
-                    dirty.add(key)
-                    if rule.verdict != was:  # moved before the settle: its consumers follow it there
-                        dirty.update(self._consumers.get(key, ()))
+                self._motion_intent(rule, intent, dirty, relay=container_id in m.relays)
                 continue
             c = rule.control
             if c is not None:  # a button source; any other source is read through its input (handle_state)
@@ -2807,22 +2801,85 @@ class RuleEngine:
             b = rule.boiler
             if key[0] != plan_id or b is None or b.button != container_id or not rule.enabled or b.missing:
                 continue
-            relay, was = b.relay_state(self._lookup), b.mode
-            taken, do, why = b.press(intent, relay, self._now())
-            if not taken:
-                continue
-            b.sends += 1  # every press, also one sending nothing: an older button command is no longer wanted
-            b.see(relay, self._now())  # a wall switch over the relay: the change behind this intent is no take-over
-            if do is not None:
-                self._boiler_send(rule, do, why)  # it replaces whatever still waited
-            elif was != "auto" or b.mode != "auto":  # auto while auto keeps auto's own waiting on and safety off
-                self._boiler_unsent(rule)
-            if b.mode != was:
-                self._rule_event(rule, b.mode)
-            dirty.add(key)
+            self._boiler_intent(rule, intent, dirty)
         if dirty:
             self._settle(dirty)
             self._flush()
+
+    def _motion_intent(self, rule: _Rule, intent: dict, dirty: "set[Key]", relay: bool = False) -> None:
+        """A button intent of a motion light rule that may take it (a container's or a screen button's): the press;
+        the rule, and its consumers when its verdict moved, go into `dirty` for the settle. relay: the intent came from
+        a wall switch over the light's own entity (the change behind it is the press)."""
+        m = rule.motion_light
+        assert m is not None
+        was = rule.verdict
+        if not self._motion_press(rule, intent):
+            return
+        if relay:  # the light's own relay: the change behind this intent is the press
+            m.seen = m.state(self._lookup)
+        dirty.add(rule.key)
+        if rule.verdict != was:  # moved before the settle: its consumers follow it there
+            dirty.update(self._consumers.get(rule.key, ()))
+
+    def _boiler_intent(self, rule: _Rule, intent: dict, dirty: "set[Key]") -> None:
+        """A button intent of a boiler rule that may take it (a container's or a screen button's): the press, its
+        command (or the older commands it gives up) and its mode event; the rule goes into `dirty` for the settle."""
+        b = rule.boiler
+        assert b is not None
+        relay, was = b.relay_state(self._lookup), b.mode
+        taken, do, why = b.press(intent, relay, self._now())
+        if not taken:
+            return
+        b.sends += 1  # every press, also one sending nothing: an older button command is no longer wanted
+        b.see(relay, self._now())  # a wall switch over the relay: the change behind this intent is no take-over
+        if do is not None:
+            self._boiler_send(rule, do, why)  # it replaces whatever still waited
+        elif was != "auto" or b.mode != "auto":  # auto while auto keeps auto's own waiting on and safety off
+            self._boiler_unsent(rule)
+        if b.mode != was:
+            self._rule_event(rule, b.mode)
+        dirty.add(rule.key)
+
+    def screen_press(self, plan_id: str, rule_id: str, what: str) -> "str | None":
+        """A dashboard card's mode button (spec modes card §4.2): one more button of the rule. "auto" is the button's
+        Auto action, "manual" a set to the state the device reads (manual, nothing commanded); both run the code of the
+        rule's container intents (_motion_intent / _boiler_intent). None when taken, else the error code: not_found (no
+        such loaded rule), not_allowed (not a Light motion control rule with buttons or a boiler with a button, or
+        disabled, or broken), not_ready (HA is starting), unavailable (manual while the device has no data, or a light
+        without an entity)."""
+        rule = self._rules.get((plan_id, rule_id))
+        if rule is None:
+            return "not_found"
+        m, b = rule.motion_light, rule.boiler
+        if m is not None:
+            can = bool(m.buttons) and not m.missing
+        elif b is not None:
+            can = not b.always and not b.missing
+        else:
+            can = False
+        if not can or not rule.enabled or what not in ("auto", "manual"):
+            return "not_allowed"
+        if self._booting:
+            return "not_ready"
+        if m is not None:
+            if m.eid is None:  # its button does nothing either
+                return "unavailable"
+            state = m.state(self._lookup)
+        else:
+            assert b is not None
+            state = b.relay_state(self._lookup)
+        if what == "manual" and state is None:  # no state to keep
+            return "unavailable"
+        intent = {"action": "auto"} if what == "auto" else {"action": "set", "value": state}
+        dirty: set[Key] = set()
+        if m is not None:
+            self._motion_intent(rule, intent, dirty)
+        else:
+            self._boiler_intent(rule, intent, dirty)
+        if dirty:
+            self._settle(dirty)
+            self._flush()
+        return None
 
     def modes(self) -> "dict[str, dict[str, str]]":
         """The boiler modes {plan id: {rule id: 'auto' | 'manual'}} of every loaded boiler rule with a button (one

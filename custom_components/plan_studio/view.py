@@ -1,8 +1,10 @@
 """The read-only view of a saved plan that dashboard cards may read (pure, no Home Assistant needed).
 
 A card is shown to every user, so it gets only what it draws: the geometry, the devices that are on the plan with their
-bindings, and, for the mode bubbles, which light / boiler a rule controls. Power schematic, rule configuration, names of
-rules and devices that are not on the plan never leave the server through this module.
+bindings, for the mode bubbles and the modes card the rules with a mode (name, the light / boiler they control with its
+name and entity, whether a button can leave auto), and the virtual switches (id, name). Power schematic, the rest of the
+rule configuration, other rules and the other devices that are not on the plan never leave the server through this
+module.
 """
 
 from __future__ import annotations
@@ -13,19 +15,39 @@ from collections.abc import Callable
 LEVEL_KEYS = ("id", "name", "kind", "order", "nodes", "walls", "openings", "zones")
 
 
-def _rule_view(rule: dict) -> dict | None:
-    """What the mode bubbles need of a rule, or None for a rule without a mode (conditions, timers, leak ...)."""
+def _device_view(devices: dict, device_id: object) -> dict | None:
+    """{id, name, entity} of a device of the plan (on the plan or not), entity None when unbound; None when missing."""
+    device = devices.get(device_id) if isinstance(device_id, str) else None
+    if device is None:
+        return None
+    control = (device.get("bindings") or {}).get("control")
+    return {"id": device_id, "name": device.get("name", ""),
+            "entity": control if isinstance(control, str) and control else None}
+
+
+def _rule_view(rule: dict, devices: dict) -> dict | None:
+    """What the mode bubbles and the modes card need of a rule, or None for a rule without a mode (conditions, timers,
+    leak ...). `button` only when a button can take the rule out of auto (as the engine: a Light motion control rule
+    with buttons, a boiler with a button)."""
     motion = rule.get("motionLight")
     boiler = rule.get("boiler")
     if isinstance(motion, dict):
         mode: dict = {"motionLight": {"light": motion.get("light"), "sensors": motion.get("sensors", [])}}
+        buttons = motion.get("buttons")
+        button = isinstance(buttons, list) and any(isinstance(b, str) for b in buttons)
+        device = motion.get("light")
     elif isinstance(boiler, dict):
         mode = {"boiler": {"device": boiler.get("device")}}
+        button = isinstance(boiler.get("button"), str) and boiler["button"] != ""
+        device = boiler.get("device")
     else:
         return None
-    result: dict = {"id": rule.get("id")}
+    result: dict = {"id": rule.get("id"), "name": rule.get("name", "")}
     if rule.get("enabled") is False:
         result["enabled"] = False
+    if button:
+        result["button"] = True
+    result["device"] = _device_view(devices, device)
     result.update(mode)
     return result
 
@@ -39,13 +61,19 @@ def _level_view(level: dict) -> dict:
 
 
 def plan_view(plan: dict) -> dict:
-    """The card view of one saved plan: {id, name, revision, levels, rules}. A deep copy."""
+    """The card view of one saved plan: {id, name, revision, levels, rules, switches}. A deep copy."""
+    every = [d for level in plan.get("levels", []) for d in level.get("devices", [])]  # plan order, on the plan or not
+    devices: dict = {}
+    for d in every:
+        devices.setdefault(d.get("id"), d)
     view = {
         "id": plan.get("id"),
         "name": plan.get("name", ""),
         "revision": plan.get("revision", 0),
         "levels": [_level_view(level) for level in plan.get("levels", [])],
-        "rules": [r for r in map(_rule_view, plan.get("rules") or []) if r is not None],
+        "rules": [r for r in (_rule_view(rule, devices) for rule in plan.get("rules") or []) if r is not None],
+        "switches": [{"id": d.get("id"), "name": d.get("name", "")} for d in every
+                     if (d.get("props") or {}).get("kind") == "virtual_switch"],
     }
     return copy.deepcopy(view)
 

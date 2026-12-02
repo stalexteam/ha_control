@@ -48,6 +48,16 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_view_plans)
     websocket_api.async_register_command(hass, ws_view_subscribe)
     websocket_api.async_register_command(hass, ws_device_command)
+    websocket_api.async_register_command(hass, ws_rule_press)
+
+
+# RuleEngine.screen_press error codes -> their text
+PRESS_ERRORS = {
+    "not_found": "Rule not found",
+    "not_allowed": "This rule has no mode button, is disabled or is broken",
+    "not_ready": "Home Assistant has not started yet",
+    "unavailable": "The device has no data",
+}
 
 
 @websocket_api.websocket_command({vol.Required("type"): "plan_studio/info"})
@@ -315,5 +325,29 @@ async def ws_device_command(hass, connection, msg):
         )
     except CommandError as err:
         connection.send_error(msg["id"], err.code, str(err))
+        return
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "plan_studio/rule/press",
+        vol.Required("plan_id"): str,
+        vol.Required("rule_id"): str,
+        vol.Required("do"): vol.In(("auto", "manual")),
+    }
+)
+@callback
+def ws_rule_press(hass, connection, msg):
+    """A dashboard card's mode button of a rule (Light motion control, Cost effective boiler): one more button of the
+    rule (RuleEngine.screen_press). {} once taken, or an error with the engine's code (not_loaded without a live
+    runtime). Open to every user."""
+    live = _live(hass)
+    if live is None:
+        connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
+        return
+    code = live.engine.screen_press(msg["plan_id"], msg["rule_id"], msg["do"])
+    if code is not None:
+        connection.send_error(msg["id"], code, PRESS_ERRORS.get(code, code))
         return
     connection.send_result(msg["id"], {})
