@@ -11,7 +11,7 @@ import { bubbleStyles } from '../render/bubble-styles';
 import { ContainerFeed } from '../live/container-feed';
 import { RulesFeed } from '../live/rules-feed';
 import { VirtualFeed } from '../live/virtual-feed';
-import { ViewFeed, type ViewPlan } from '../live/view-feed';
+import { ViewFeed, firstLevel, type ViewPlan } from '../live/view-feed';
 import { EntityFeed } from '../live/entity-feed';
 import { DeviceEventTracker, eventSources } from '../live/device-events';
 import { deviceLive, liveBubbles } from '../live/device-live';
@@ -75,13 +75,6 @@ export function cardViewBox(level: Level): Box | null {
   const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
   const x0 = Math.min(...xs) - MARGIN_MM, y0 = Math.min(...ys) - MARGIN_MM;
   return { x: x0, y: y0, w: Math.max(...xs) + MARGIN_MM - x0, h: Math.max(...ys) + MARGIN_MM - y0 };
-}
-
-/** The level a card shows: the first by `order` (floors are not built yet); null without levels. */
-export function firstLevel(plan: ViewPlan): Level | null {
-  let best: Level | null = null;
-  for (const l of plan.levels) if (!best || l.order < best.order) best = l;
-  return best;
 }
 
 const isEmpty = (level: Level): boolean => level.nodes.length === 0 && level.devices.length === 0;

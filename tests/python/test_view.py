@@ -276,3 +276,34 @@ def test_a_first_frame_that_raises_leaves_no_listener_behind():
     with pytest.raises(RuntimeError):
         view.subscribe_view(store, "a", lambda _v: None)
     assert store.listeners == []
+
+
+JUNK = {"leak": "SECRET-JUNK"}
+
+
+def _junk_view(rule: dict) -> dict:
+    return view.plan_view({"id": "p", "name": "P", "levels": [{"id": "l", "devices": []}], "rules": [rule]})
+
+
+def test_rule_entries_are_type_safe():
+    rule = {"id": JUNK, "name": ["SECRET-JUNK"], "zoneId": JUNK,
+            "motionLight": {"light": JUNK, "sensors": ["s1", JUNK, ["SECRET-JUNK"], 5]}}
+    v = _junk_view(rule)
+    r = v["rules"][0]
+    assert (r["id"], r["name"], r["zoneId"]) == (None, "", None)
+    assert r["motionLight"] == {"light": None, "sensors": ["s1"]}
+    assert "SECRET-JUNK" not in json.dumps(v)
+
+
+def test_rule_sensors_not_a_list_and_boiler_device_junk():
+    v = _junk_view({"id": "r", "motionLight": {"light": "d", "sensors": JUNK}})
+    assert v["rules"][0]["motionLight"]["sensors"] == []
+    v = _junk_view({"id": "r", "boiler": {"device": JUNK}})
+    assert v["rules"][0]["boiler"] == {"device": None}
+    assert "SECRET-JUNK" not in json.dumps(v)
+
+
+def test_rule_with_two_kind_keys_leaks_no_configuration():
+    v = _junk_view({"id": "r", "name": "n", "control": {"secret": "SECRET-JUNK"},
+                    "motionLight": {"light": "d", "sensors": [], "secret": "SECRET-JUNK"}})
+    assert "SECRET-JUNK" not in json.dumps(v)

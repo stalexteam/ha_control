@@ -4,11 +4,10 @@ import type { HassLike } from '../api';
 import type { Zone } from '../model/types';
 import { RulesFeed, type RuleTrace } from '../live/rules-feed';
 import { traceLastText, traceStatusText, unknownInputsText, verdictOf } from '../live/rule-text';
-import { ViewFeed, type ViewPlan, type ViewRule } from '../live/view-feed';
+import { ViewFeed, firstLevel, type ViewPlan, type ViewRule } from '../live/view-feed';
 import { t } from '../i18n';
 import { configPlan, configTitle, readConfig, seesChange } from './card-inputs';
 import { lineStyles, noPlanMessage, renderLines, renderMessage } from './card-lines';
-import { firstLevel } from './plan-card';
 
 /**
  * The card's YAML: `plan` missing = the first plan of the store; `zone` = a zone id, or NO_ZONE for the rules without a

@@ -42,6 +42,13 @@ function release(unsub: Unsubscribe): void {
   void unsub().catch(() => undefined);
 }
 
+/** The level a card shows: the first by `order` (floors are not built yet); null without levels. */
+export function firstLevel(plan: ViewPlan): Level | null {
+  let best: Level | null = null;
+  for (const l of plan.levels) if (!best || l.order < best.order) best = l;
+  return best;
+}
+
 /**
  * The read-only view of a saved plan, from `plan_studio/view/subscribe` (open to every user; a new frame after every
  * save or delete). The lifecycle is the virtual feed's:

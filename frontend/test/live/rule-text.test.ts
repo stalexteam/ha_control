@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as shared from '../../src/live/rule-text';
 import * as panel from '../../src/panel/rules-panel';
 import type { RuleTrace } from '../../src/live/rules-feed';
@@ -15,7 +16,7 @@ describe('the wording of a rule\'s live state, shared by the panel and the dashb
   });
 
   it('imports nothing of the panel or the editor (the cards bundle must not pull them in)', () => {
-    const src = readFileSync('frontend/src/live/rule-text.ts', 'utf-8');
+    const src = readFileSync(join(__dirname, '../../src/live/rule-text.ts'), 'utf-8');
     expect(src).not.toMatch(/from '\.\.\/(panel|editor)\//);
   });
 

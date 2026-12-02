@@ -33,25 +33,31 @@ def _device_view(devices: dict, device_id: object) -> dict | None:
             "entity": control if isinstance(control, str) and control else None}
 
 
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _rule_view(rule: dict, devices: dict) -> dict:
     """{id, name, zoneId, kind} of a rule (`zoneId` the stored id, also of a zone that no longer exists, else None),
     `enabled: False` only when disabled; a rule with a mode adds what the mode bubbles and the modes card need: the mode
     part, the device and `button` only when a button can take the rule out of auto (as the engine: a Light motion
     control rule with buttons, a boiler with a button)."""
-    zone = rule.get("zoneId")
-    result: dict = {"id": rule.get("id"), "name": rule.get("name", ""), "zoneId": zone if isinstance(zone, str) else None,
-                    "kind": _rule_kind(rule)}
+    name = rule.get("name", "")
+    result: dict = {"id": _str_or_none(rule.get("id")), "name": name if isinstance(name, str) else "",
+                    "zoneId": _str_or_none(rule.get("zoneId")), "kind": _rule_kind(rule)}
     if rule.get("enabled") is False:
         result["enabled"] = False
     motion = rule.get("motionLight")
     boiler = rule.get("boiler")
     if isinstance(motion, dict):
-        mode: dict = {"motionLight": {"light": motion.get("light"), "sensors": motion.get("sensors", [])}}
+        sensors = motion.get("sensors")
+        mode: dict = {"motionLight": {"light": _str_or_none(motion.get("light")),
+                                      "sensors": [x for x in sensors if isinstance(x, str)] if isinstance(sensors, list) else []}}
         buttons = motion.get("buttons")
         button = isinstance(buttons, list) and any(isinstance(b, str) for b in buttons)
         device = motion.get("light")
     elif isinstance(boiler, dict):
-        mode = {"boiler": {"device": boiler.get("device")}}
+        mode = {"boiler": {"device": _str_or_none(boiler.get("device"))}}
         button = isinstance(boiler.get("button"), str) and boiler["button"] != ""
         device = boiler.get("device")
     else:
