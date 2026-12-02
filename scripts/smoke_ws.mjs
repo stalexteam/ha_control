@@ -150,11 +150,14 @@ async function run() {
   if ("power" in view.plan) fail("view: the power schematic must not be in the view");
   eq(view.plan.levels?.[0]?.devices?.length, 2, "view devices");
   same(view.plan.rules, [], "view rules");
+  same(view.plan.switches, [], "view switches");
   expectOk(await call({ type: "unsubscribe_events", subscription: viewSub.id }), "view unsubscribe");
   const cmd = await call({ type: "plan_studio/device/command", plan_id: id, device_id: "no-such-device", do: "toggle" });
   if (cmd.success || cmd.error.code !== "not_found") fail("device command: expected not_found, got " + JSON.stringify(cmd));
   const notAllowed = await call({ type: "plan_studio/device/command", plan_id: id, device_id: `${id}-w`, do: "toggle" });
   if (notAllowed.success || notAllowed.error.code !== "not_allowed") fail("device command on a wall switch: expected not_allowed, got " + JSON.stringify(notAllowed));
+  const press = await call({ type: "plan_studio/rule/press", plan_id: id, rule_id: "no-such-rule", do: "auto" });
+  if (press.success || press.error.code !== "not_found") fail("rule press: expected not_found, got " + JSON.stringify(press));
   // Rules: the smoke plan has none, so the snapshot is a full frame with no rules.
   const rulesSub = await call({ type: "plan_studio/rules/subscribe", plan_id: id });
   expectOk(rulesSub, "rules subscribe");

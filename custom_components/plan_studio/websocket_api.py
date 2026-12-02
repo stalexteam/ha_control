@@ -346,7 +346,7 @@ async def ws_device_command(hass, connection, msg):
 def ws_rule_press(hass, connection, msg):
     """A dashboard card's mode button of a rule (Light motion control, Cost effective boiler): one more button of the
     rule (RuleEngine.screen_press). {} once taken, or an error with the engine's code (not_loaded without a live
-    runtime). Open to every user."""
+    runtime). Open to every user who may control the rule's device."""
     live = _live(hass)
     if live is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")

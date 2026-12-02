@@ -55,7 +55,7 @@ Plan Studio keeps track of the commands it sends: a device that does not confirm
 
 ### Dashboard cards
 
-The **Plan** card puts the saved floor plan with its live states on any Home Assistant dashboard, for every user, with no setup: tap a light or a socket to switch it, long-press a device for its Home Assistant dialog. For the automations a tap is a person switching the device; it never changes a mode.
+The **Plan** card puts the saved floor plan with its live states on any Home Assistant dashboard, for every user, with no setup: tap a light or a socket to switch it, long-press a device for its Home Assistant dialog. For the automations a tap is a person switching the device; it never changes a mode. The **Modes and switches** card lists the automations that have a mode and the virtual switches: screen buttons Auto / Manual (one more button of the rule) and a switch per device.
 
 ## Requirements
 
