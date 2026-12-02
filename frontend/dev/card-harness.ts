@@ -1,6 +1,7 @@
 /**
  * The dashboard card page of the dev harness: `?card=plan` the Plan card, `?card=modes` the Modes and switches card,
- * `?card=rules` the Rules card (with `zone=<id or none>` and `only=problems`), `?card=power` the Power card, in a
+ * `?card=rules` the Rules card (with `zone=<id or none>` and `only=problems`), `?card=power` the Power card (`fit=1`
+ * always fits the whole schematic), in a
  * dashboard column (480 px; `width=<px>` another) on Home Assistant's default dashboard colours, fed by the mock
  * connection (the scene's plan as a view frame, its live states, containers, rules and virtual switches; its schematic
  * and power frame as the power view). `title=<text>` sets the card title; `editor=1` shows the card editor below it
@@ -58,7 +59,10 @@ export function mountCardHarness(hass: HassLike, dark: boolean, params: URLSearc
   const title = params.get('title'), zone = params.get('zone'), only = params.get('only');
   const which = params.get('card');
   const tag = which === 'modes' || which === 'rules' || which === 'power' ? TAGS[which] : TAGS.plan;
-  const config = { type: `custom:${tag}`, ...(title ? { title } : {}), ...(tag === TAGS.rules && zone ? { zone } : {}), ...(tag === TAGS.rules && only ? { only } : {}) };
+  const config = {
+    type: `custom:${tag}`, ...(title ? { title } : {}), ...(tag === TAGS.rules && zone ? { zone } : {}), ...(tag === TAGS.rules && only ? { only } : {}),
+    ...(tag === TAGS.power && params.get('fit') === '1' ? { fit: true } : {}),
+  };
   const card = document.createElement(tag);
   card.setConfig(config);
   card.hass = hass;

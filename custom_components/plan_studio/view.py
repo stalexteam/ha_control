@@ -108,7 +108,8 @@ def _flag(value: object) -> bool:
     if value is None or value is False or value == "":
         return False
     if isinstance(value, (int, float)):
-        return value != 0 and not math.isnan(value)
+        # isnan only for a float: an int beyond the float range would raise OverflowError
+        return value != 0 and not (isinstance(value, float) and math.isnan(value))
     return True
 
 
@@ -209,25 +210,29 @@ def subscribe_power_view(
         return True
 
     def watch() -> dict:
-        """Replace the hub subscription with one for the saved schematic of the followed plan; the event to send."""
+        """Replace the hub subscription with one for the saved schematic of the followed plan; the event to send. The
+        tracked entities follow whenever a hub subscription was released or added, also when building the new one
+        fails (the failure is raised after the retrack)."""
         released = release()
-        plan = _followed_plan(store, plan_id)
-        event: dict = {"view": power_view(plan) if plan is not None else None, "frame": None}
-        schema = plan.get("power") if plan is not None else None
-        if isinstance(schema, dict):
-            joining = [event]  # the hub sends its first frame inside `subscribe`: it joins the view in one event
+        try:
+            plan = _followed_plan(store, plan_id)
+            event: dict = {"view": power_view(plan) if plan is not None else None, "frame": None}
+            schema = plan.get("power") if plan is not None else None
+            if isinstance(schema, dict):
+                joining = [event]  # the hub sends its first frame inside `subscribe`: it joins the view in one event
 
-            def on_frame(frame: dict) -> None:
-                if joining:
-                    joining[0]["frame"] = frame
-                else:
-                    send({"frame": frame})
+                def on_frame(frame: dict) -> None:
+                    if joining:
+                        joining[0]["frame"] = frame
+                    else:
+                        send({"frame": frame})
 
-            held.append(hub.subscribe(plan.get("id"), copy.deepcopy(schema), power_payload_devices(plan), on_frame))
-            joining.clear()
-        if released or held:
-            retrack()
-        return event
+                held.append(hub.subscribe(plan.get("id"), copy.deepcopy(schema), power_payload_devices(plan), on_frame))
+                joining.clear()
+            return event
+        finally:
+            if released or held:
+                retrack()
 
     def on_change(changed_id: str) -> None:
         if plan_id is None or changed_id == plan_id:  # as subscribe_view

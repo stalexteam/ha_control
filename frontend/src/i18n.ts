@@ -314,6 +314,7 @@ const en: Dict = {
   'card.power.name': 'Plan Studio: power',
   'card.power.description': 'The power schematic with live values: grid, inverter, battery, loads.',
   'card.power.empty': 'No power schematic yet: draw one in Plan Studio',
+  'card.editor.fit': 'Always fit the whole schematic',
 
   'save.dirty': 'Unsaved changes',
   'save.clean': 'No changes',

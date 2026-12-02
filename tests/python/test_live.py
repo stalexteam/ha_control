@@ -2755,6 +2755,57 @@ def test_an_attribute_update_inside_a_hidden_bounce_goes_to_the_power_hub_only(e
     asyncio.run(go())
 
 
+def _power_fails(live):
+    """The power hub raises on every state change it is told of; returns the entities it was told of."""
+    failed = []
+
+    def boom(entity_id):
+        failed.append(entity_id)
+        raise RuntimeError("power evaluation failed")
+
+    live.power.handle_state = boom
+    return failed
+
+
+def test_a_power_evaluation_that_raises_never_stops_the_containers_and_the_rules(env, caplog):
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _xstart(env, hass, _ws_plan(), clock, **WS_OFF)
+        failed = _power_fails(live)
+        with caplog.at_level("ERROR"):
+            _boiler_event(env, hass, "switch.sock", "on", old="off")  # a person flips the relay
+            assert _press(live)["value"] == "on"  # the containers runtime got the change
+            _boiler_event(env, hass, "binary_sensor.leak", "on", old="off")
+            await asyncio.gather(*hass.tasks)
+        assert live.engine.snapshot("p1")["r1"]["verdict"] is True  # the rules engine got the change
+        assert [c[1] for c in hass.services.calls] == ["turn_on"]
+        assert failed == ["switch.sock", "binary_sensor.leak"]
+        assert caplog.text.count("power evaluation of") == 2
+
+    asyncio.run(go())
+
+
+def test_a_power_evaluation_that_raises_inside_a_bounce_never_stops_the_filter(env, caplog):
+    """The bounce path and the attribute update of a hidden bounce tell the power hub only: its failure is logged."""
+    async def go():
+        hass, clock = FakeHass(), [100.0]
+        live = await _light_start(env, hass, clock)
+        ctx = await _light_on_confirmed(env, hass, clock, live)
+        failed = _power_fails(live)
+        with caplog.at_level("ERROR"):
+            clock[0] = 100.07
+            _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="on")  # the dimmer switches back by itself
+            await asyncio.gather(*hass.tasks)
+            assert [c[1] for c in hass.services.calls] == ["turn_on"] * 2  # re-sent
+            clock[0] = 100.1
+            _boiler_event(env, hass, "light.k", "off", ctx=ctx, old="off")  # an attribute update inside the bounce
+        assert failed == ["light.k", "light.k"]
+        assert caplog.text.count("power evaluation of light.k failed") == 2
+        assert live.engine._lookup("light.k")[0] == "on" and _ml(live)["verdict"] is True  # still hidden
+
+    asyncio.run(go())
+
+
 def test_a_load_control_rule_reading_the_light_sees_a_lost_re_send_at_its_retry_point(env):
     async def go():
         hass, clock = FakeHass(), [100.0]

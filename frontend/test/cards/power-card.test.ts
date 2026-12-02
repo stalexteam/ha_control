@@ -147,16 +147,32 @@ describe('Power card: fit', () => {
   beforeEach(() => { document.body.innerHTML = ''; });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it('powerFit: the bounds plus 40 units fill the width; the scale is at most 1.5 and a capped schematic is centred', () => {
+  it('powerFit: a wide enough card fits the bounds plus 40 units to its width; the scale is at most 1.5 and a capped schematic is centred', () => {
     const bounds = { x: 100, y: 50, w: 720, h: 320 };
-    // 800 units wide with the margin: 400 px -> 0.5 px per unit, the view box is the bounds plus the margin
-    expect(powerFit(bounds, 400)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 0.5 });
+    // 800 units wide with the margin: 1000 px -> 1.25 px per unit, the view box is the bounds plus the margin
+    expect(powerFit(bounds, 1000)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 1.25, width: 1000 });
+    // exactly the minimum scale still fits
+    expect(powerFit(bounds, 640)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 0.8, width: 640 });
     // 2000 px would be 2.5: capped at 1.5, the view box widens around the centre (x 460), the height stays
-    const capped = powerFit(bounds, 2000);
-    expect(capped.scale).toBe(1.5);
-    expect(capped.w).toBeCloseTo(2000 / 1.5, 9);
-    expect(capped.x + capped.w / 2).toBeCloseTo(460, 9);
-    expect([capped.y, capped.h]).toEqual([10, 400]);
+    for (const capped of [powerFit(bounds, 2000), powerFit(bounds, 2000, true)]) {
+      expect(capped.scale).toBe(1.5);
+      expect(capped.w).toBeCloseTo(2000 / 1.5, 9);
+      expect(capped.x + capped.w / 2).toBeCloseTo(460, 9);
+      expect([capped.y, capped.h, capped.width]).toEqual([10, 400, 2000]);
+    }
+  });
+
+  it('powerFit: a narrow card never draws below 0.8 px per unit: the SVG gets the schematic width at 0.8 (the card scrolls it)', () => {
+    const bounds = { x: 100, y: 50, w: 720, h: 320 };
+    // 400 px would be 0.5: clamped to 0.8, the view box is the bounds plus the margin, 640 px wide
+    expect(powerFit(bounds, 400)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 0.8, width: 640 });
+    expect(powerFit(bounds, 100)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 0.8, width: 640 });
+  });
+
+  it('powerFit with fit never clamps: the whole schematic fits the card width at any scale', () => {
+    const bounds = { x: 100, y: 50, w: 720, h: 320 };
+    expect(powerFit(bounds, 400, true)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 0.5, width: 400 });
+    expect(powerFit(bounds, 100, true)).toEqual({ x: 60, y: 10, w: 800, h: 400, scale: 0.125, width: 100 });
   });
 
   it('the SVG follows the measured card width: its view box and aspect ratio come from powerFit; the observer ends when detached', async () => {
@@ -179,6 +195,89 @@ describe('Power card: fit', () => {
     expect(wide.getAttribute('style')).toContain(`aspect-ratio:${w3000} / ${h3000}`);
     el.remove();
     expect(observers[0].gone).toBe(true);
+  });
+
+  /** The card at `width` px (stub observer) with `config`: its SVG, the SVG's view box and its inline style. */
+  async function at(width: number, config: Record<string, unknown> = {}) {
+    const observers = stubResizeObserver();
+    const { el } = await shown(powerView(), FRAME, config);
+    observers[0].cb([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver);
+    await el.updateComplete;
+    const svg = q<SVGSVGElement>(el, 'svg.power')!;
+    const [x, y, w, h] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    return { el, svg, box: { x, y, w, h }, style: svg.getAttribute('style') ?? '' };
+  }
+
+  it('a narrow card draws the schematic at 0.8 px per unit in a wrapper that scrolls it horizontally (R4)', async () => {
+    const { el, svg, box, style } = await at(120);
+    const wrap = svg.parentElement!;
+    expect(wrap.classList.contains('scroll')).toBe(true);
+    expect(wrap.parentElement?.tagName.toLowerCase()).toBe('ha-card');
+    expect(style).toContain(`width:${box.w * 0.8}px`); // wider than the 120 px card
+    expect(box.w * 0.8).toBeGreaterThan(120);
+    expect(style).toContain(`aspect-ratio:${box.w} / ${box.h}`); // the height follows: h * 0.8 px
+    const css = PlanStudioPowerCard.styles.map(s => String(s)).join('\n').replace(/\s+/g, ' ');
+    expect(css).toContain('.scroll { overflow-x: auto; overflow-y: hidden;');
+    expect(css).not.toMatch(/touch-action:\s*none/);
+    expect(el.getCardSize()).toBe(Math.max(2, Math.ceil((box.h * 0.8) / 50)));
+    // the same schematic in a wide card fits its width again: no fixed width
+    const wide = await at(3000);
+    expect(wide.style).toContain('width:100%');
+    expect(wide.box.w).toBeCloseTo(3000 / 1.5, 9);
+  });
+
+  it('fit: true always fits the whole schematic to the card width (no minimum scale)', async () => {
+    const fitted = await at(120, { fit: true });
+    expect(fitted.style).toContain('width:100%');
+    expect(fitted.style).not.toMatch(/width:[\d.]+px/);
+    const narrow = await at(120);
+    expect(narrow.style).toMatch(/width:[\d.]+px/);
+    expect(fitted.box).toEqual(narrow.box); // the whole schematic in both: only the scale differs
+    expect(fitted.el.getCardSize()).toBeLessThan(narrow.el.getCardSize()); // fitted below 0.8 it is shorter
+  });
+});
+
+describe('Power card: a schematic the geometry cannot draw', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('a device block whose stored device has no props (the geometry throws) shows the empty message and logs once per view', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const broken = { id: 'd-inv', name: 'Inverter', placement: { mode: 'none' }, bindings: {} } as unknown as Device;
+    const { c, el } = await shown(powerView(SCHEMA, [broken, PC]), FRAME);
+    expect(message(el)).toBe('No power schematic yet: draw one in Plan Studio');
+    expect(q(el, 'svg.power')).toBeNull();
+    expect(el.getCardSize()).toBe(2);
+    c.last(POWER_VIEW).push({ version: __PLAN_STUDIO_VERSION__, frame: FRAME }); // a frame of the same view
+    await el.updateComplete;
+    expect(error).toHaveBeenCalledTimes(1);
+    c.last(POWER_VIEW).push(first(powerView(SCHEMA, [INVERTER, PC]), FRAME)); // a saved fix draws again
+    await el.updateComplete;
+    expect(message(el)).toBeNull();
+    expect(q(el, 'svg.power')).not.toBeNull();
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('a block name that is not text named in a frame (the render throws) shows the empty message and logs once per view', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const odd: PowerSchema = {
+      blocks: [
+        { id: 'g', kind: 'grid', x: 0, y: 0, name: 'AC-IN', power: 'sensor.grid' },
+        { id: 'p', kind: 'pv', x: 300, y: 0, name: 5 as unknown as string },
+        { id: 'r', kind: 'remainder', x: 0, y: 200 },
+      ],
+      wires: [{ id: 'w1', from: { block: 'g', port: 'OUT' }, to: { block: 'r', port: 'IN' } }],
+    };
+    const absorbing: PowerFrame = { wires: { w1: { power: 100, state: 'live' } }, blocks: { g: { power: 100 }, r: { power: 100, absorbed: ['p'] } } };
+    const { c, el } = await shown(powerView(odd, []), null);
+    expect(q(el, 'svg.power')).not.toBeNull(); // drawn while no frame names it
+    expect(error).not.toHaveBeenCalled();
+    c.last(POWER_VIEW).push({ version: __PLAN_STUDIO_VERSION__, frame: absorbing });
+    await el.updateComplete;
+    expect(message(el)).toBe('No power schematic yet: draw one in Plan Studio');
+    c.last(POWER_VIEW).push({ version: __PLAN_STUDIO_VERSION__, frame: { ...absorbing } });
+    await el.updateComplete;
+    expect(error).toHaveBeenCalledTimes(1);
   });
 });
 

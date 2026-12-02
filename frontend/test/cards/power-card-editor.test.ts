@@ -30,7 +30,7 @@ const $ = <T extends Element>(el: HTMLElement, sel: string): T => {
 describe('Power card editor', () => {
   beforeEach(() => { document.body.innerHTML = ''; });
 
-  it('Plan and Title only, as in the Plan card editor; no subscription', async () => {
+  it('Plan, Title and the fit checkbox; no subscription', async () => {
     const { c, el } = await editor({ type: TYPE, plan: 'P2', title: 'Power' });
     expect(c.sent).toEqual([{ type: PLANS }]);
     expect(c.subs).toEqual([]);
@@ -39,7 +39,24 @@ describe('Power card editor', () => {
     expect($<HTMLSelectElement>(el, 'select').value).toBe('P2');
     expect($<HTMLInputElement>(el, 'input[type="text"]').value).toBe('Power');
     expect(el.shadowRoot!.querySelectorAll('select')).toHaveLength(1);
-    expect(el.shadowRoot!.querySelectorAll('input')).toHaveLength(1);
+    expect(el.shadowRoot!.querySelectorAll('input')).toHaveLength(2);
+    expect($<HTMLLabelElement>(el, 'label.check').textContent?.trim()).toBe('Always fit the whole schematic');
+  });
+
+  it('the fit checkbox is off by default; on writes fit: true, off removes the key (never fit: false)', async () => {
+    const { el, changes } = await editor({ type: TYPE, title: 'Power' });
+    const box = $<HTMLInputElement>(el, 'input[type="checkbox"]');
+    expect(box.checked).toBe(false);
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(changes.at(-1)).toEqual({ type: TYPE, title: 'Power', fit: true });
+    await el.updateComplete;
+    expect($<HTMLInputElement>(el, 'input[type="checkbox"]').checked).toBe(true);
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(changes.at(-1)).toEqual({ type: TYPE, title: 'Power' });
+    const on = await editor({ type: TYPE, fit: true });
+    expect($<HTMLInputElement>(on.el, 'input[type="checkbox"]').checked).toBe(true);
   });
 
   it('every change fires config-changed with the new config, writes no defaults and keeps unknown keys', async () => {

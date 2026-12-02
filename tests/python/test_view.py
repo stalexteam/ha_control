@@ -422,6 +422,17 @@ def test_power_payload_flags_per_kind(props, inverter, controllable):
                                                       "controllable": controllable}}
 
 
+def test_a_flag_is_total_for_an_int_beyond_the_float_range():
+    """math.isnan(10**400) raises OverflowError: a huge int is a set flag (JavaScript's !!), not an error."""
+    assert view._flag(10**400) is True
+    assert view._flag(-(10**400)) is True
+    d = _device("d", "none", props={"kind": "equipment", "inverter": 10**400, "controllable": 10**400},
+                bindings={"power": "sensor.d"})
+    plan = {"id": "p", "levels": [{"devices": [d]}],
+            "power": {"blocks": [{"id": "b", "kind": "device", "deviceId": "d"}], "wires": []}}
+    assert view.power_payload_devices(plan) == {"d": {"power": "sensor.d", "inverter": True, "controllable": True}}
+
+
 def test_power_payload_skips_junk_blocks():
     plan = _power_plan()
     plan["power"]["blocks"] += ["junk", {"id": "j", "kind": "device", "deviceId": {"x": 1}},
@@ -569,6 +580,57 @@ def test_power_view_unsubscribe_releases_everything():
     hub.handle_state("sensor.pc")
     store.fire("p1")
     assert len(rec.events) == 1
+
+
+def test_power_view_saves_of_the_same_schematic_keep_one_hub_subscription():
+    """Every save replaces the hub subscription: one at any time, none after unsubscribe."""
+    store = FakeStore({"p1": _power_plan()})
+    hub, rec, unsub, _states_ = _power_sub(store)
+    assert len(hub._subs) == 1
+    for _ in range(3):
+        store.fire("p1")
+        assert len(hub._subs) == 1
+    assert len(rec.events) == 4 and rec.tracks == [PLAN_ENTITIES] * 4
+    unsub()
+    assert len(hub._subs) == 0 and rec.tracks[-1] == set()
+
+
+def test_power_view_a_save_that_fails_after_the_release_still_retracks():
+    """The old hub subscription is released before the plan is read: a failure after it (here the store's get on the
+    save) still retracks, and no hub subscription is left behind."""
+    store = FakeStore({"p1": _power_plan()})
+    real_get, gets = store.get, []
+
+    def get(pid):
+        gets.append(pid)
+        if len(gets) > 1:
+            raise RuntimeError("get failed")
+        return real_get(pid)
+
+    store.get = get
+    hub, rec, _unsub, _states_ = _power_sub(store)
+    assert rec.tracks == [PLAN_ENTITIES]
+    with pytest.raises(RuntimeError):
+        store.fire("p1")
+    assert len(hub._subs) == 0 and hub.entity_ids() == set()
+    assert rec.tracks == [PLAN_ENTITIES, set()]
+
+
+def test_power_view_a_hub_subscribe_that_fails_on_a_save_still_retracks():
+    store = FakeStore({"p1": _power_plan()})
+    hub, rec, _unsub, _states_ = _power_sub(store)
+    real_subscribe = hub.subscribe
+
+    def subscribe(*args):
+        raise RuntimeError("subscribe failed")
+
+    hub.subscribe = subscribe
+    with pytest.raises(RuntimeError):
+        store.fire("p1")
+    assert len(hub._subs) == 0 and rec.tracks == [PLAN_ENTITIES, set()]
+    hub.subscribe = real_subscribe  # the next save subscribes again
+    store.fire("p1")
+    assert len(hub._subs) == 1 and rec.tracks[-1] == PLAN_ENTITIES
 
 
 def test_power_view_a_first_event_that_fails_leaves_nothing_behind():

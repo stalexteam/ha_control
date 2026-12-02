@@ -427,7 +427,7 @@ class LiveRuntime:
                 bounced = None
             if bounced is not None and bounced[2] < BOUNCE_MAX and self._bounce_resend(
                     entity_id, bounced[0], bounced[1], own, bounced[2] + 1):
-                self.power.handle_state(entity_id)
+                self._power_state(entity_id)
                 return
             own = self._expected.arrived(entity_id, now, at, back=passing(was), keep=True) or own
             self._arm()
@@ -436,14 +436,22 @@ class LiveRuntime:
         elif self._expected.hidden(entity_id) is not None:
             # an attribute update of a hidden bounce: none of theirs either (the engine would read the hidden state
             # as the command arriving)
-            self.power.handle_state(entity_id)
+            self._power_state(entity_id)
             return
         # intents first (runtime listeners are synchronous): the engine must know them before the state change
         self.runtime.handle_state(entity_id, old, new, context, own=own or hand)
-        self.power.handle_state(entity_id)
+        self._power_state(entity_id)
         self.engine.handle_state(entity_id, own=own)
         if bounced is not None and bounced[2] >= BOUNCE_MAX:
             self._switched_back(entity_id, bounced[0], bounced[1])
+
+    def _power_state(self, entity_id: str) -> None:
+        """A state change to the power hub (live frames only): a power evaluation that raises is logged and never stops
+        the containers runtime or the rules."""
+        try:
+            self.power.handle_state(entity_id)
+        except Exception:  # noqa: BLE001 - the power frames are a view: a bug there must not stop the automations
+            _LOGGER.exception("power evaluation of %s failed", entity_id)
 
     def _call(
         self,
