@@ -4,6 +4,8 @@ import copy
 import importlib
 import sys
 import types
+
+import pytest
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parents[2] / "custom_components" / "plan_studio"
@@ -146,3 +148,19 @@ def test_pinned_subscription_only_for_its_plan():
     store.plans["b"] = _p("b", "B")
     store.fire("b")
     assert got[-1]["id"] == "b" and len(got) == 2
+
+
+def test_a_first_frame_that_raises_leaves_no_listener_behind():
+    store = FakeStore({"a": _p("a", "A")})
+
+    def boom(_view):
+        raise RuntimeError("send failed")
+
+    with pytest.raises(RuntimeError):
+        view.subscribe_view(store, None, boom)
+    assert store.listeners == []
+
+    store.get = lambda pid: (_ for _ in ()).throw(RuntimeError("get failed"))
+    with pytest.raises(RuntimeError):
+        view.subscribe_view(store, "a", lambda _v: None)
+    assert store.listeners == []

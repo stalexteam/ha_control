@@ -6,6 +6,7 @@ import time
 
 import voluptuous as vol
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
@@ -302,13 +303,16 @@ def ws_view_subscribe(hass, connection, msg):
 async def ws_device_command(hass, connection, msg):
     """Switch a device of a saved plan as a person's hand on its switch would (a dashboard card's tap): {} once the call
     is done, or an error with the code of LiveRuntime.user_command's CommandError (not_loaded without a live runtime).
-    Open to every user."""
+    Open to every user who may control the device's entity."""
     live = _live(hass)
     if live is None:
         connection.send_error(msg["id"], "not_loaded", "Plan Studio is not loaded")
         return
     try:
-        await live.user_command(msg["plan_id"], msg["device_id"], msg["do"], connection.user.id)
+        await live.user_command(
+            msg["plan_id"], msg["device_id"], msg["do"], connection.user.id,
+            allowed=lambda entity_id: connection.user.permissions.check_entity(entity_id, POLICY_CONTROL),
+        )
     except CommandError as err:
         connection.send_error(msg["id"], err.code, str(err))
         return

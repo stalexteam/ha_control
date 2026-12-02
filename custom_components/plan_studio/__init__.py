@@ -94,9 +94,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
     cards_url = hass.data.get(DOMAIN, {}).pop("cards_url", None)
-    if cards_url is not None:
-        frontend.remove_extra_js_url(hass, cards_url)
     live = hass.data.get(DOMAIN, {}).pop("live", None)
-    if live is not None:
-        await live.async_stop()
+    try:
+        if live is not None:
+            await live.async_stop()
+    finally:
+        # The runtime stops (and writes its stores) first: a failing removal must not keep it running.
+        if cards_url is not None:
+            frontend.remove_extra_js_url(hass, cards_url)
     return True

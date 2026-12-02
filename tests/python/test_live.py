@@ -190,6 +190,9 @@ def env(monkeypatch):
         "homeassistant": _module("homeassistant"),
         "homeassistant.components": _module("homeassistant.components", websocket_api=ws),
         "homeassistant.components.websocket_api": ws,
+        "homeassistant.auth": _module("homeassistant.auth"),
+        "homeassistant.auth.permissions": _module("homeassistant.auth.permissions"),
+        "homeassistant.auth.permissions.const": _module("homeassistant.auth.permissions.const", POLICY_CONTROL="control"),
         "homeassistant.core": _module(
             "homeassistant.core",
             CALLBACK_TYPE=object, HomeAssistant=object, callback=_mark, Context=Context, CoreState=CoreState,
@@ -1439,6 +1442,70 @@ def test_reading_plans_and_readings_needs_an_administrator_info_does_not(env):
         assert isinstance(sent[2][1].pop("now"), int)  # the server time (test_readings_get_command)
         assert sent == [(1, {"plans": [{"id": "p1", "name": "P", "revision": 1}]}), (2, {"plan": {"id": "p1"}}),
                         (3, {"readings": {"sensor.a": {"last": None, "period": None, "count": 0}}})]
+
+    asyncio.run(go())
+
+
+ADMIN_ONLY = [
+    ("plan_studio/plans/list", {}),
+    ("plan_studio/plans/get", {"plan_id": "p1"}),
+    ("plan_studio/plans/save", {"plan": {"id": "p1"}, "expected_revision": 1, "force": False}),
+    ("plan_studio/plans/delete", {"plan_id": "p1"}),
+    ("plan_studio/readings/get", {"entity_ids": ["sensor.a"]}),
+    ("plan_studio/power/subscribe", {"plan_id": "p1", "power": {}, "devices": {}}),
+    ("plan_studio/power/set_position", {"plan_id": "p1", "block_id": "b", "position": "A"}),
+]
+OPEN_TO_ALL = [
+    ("plan_studio/info", {}),
+    ("plan_studio/view/plans", {}),
+    ("plan_studio/view/subscribe", {"plan_id": "p1"}),
+    ("plan_studio/containers/subscribe", {"plan_id": "p1"}),
+    ("plan_studio/rules/subscribe", {"plan_id": "p1"}),
+    ("plan_studio/virtual/subscribe", {"plan_id": "p1"}),
+    ("plan_studio/device/command", {"plan_id": "p1", "device_id": "sw", "do": "toggle"}),
+]
+
+
+@pytest.mark.parametrize("command,msg", ADMIN_ONLY, ids=[c for c, _ in ADMIN_ONLY])
+def test_a_non_admin_user_is_refused_the_admin_only_commands(env, command, msg):
+    """Pins the require_admin decorators of the commands that carry the plans, the power schematic and the readings."""
+    async def go():
+        conn = types.SimpleNamespace(user=types.SimpleNamespace(is_admin=False, id="u7"))
+        with pytest.raises(Unauthorized):
+            call = env.cmds[command](FakeHass(), conn, {"id": 1, "type": command, **msg})
+            if asyncio.iscoroutine(call):
+                await call
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("command,msg", OPEN_TO_ALL, ids=[c for c, _ in OPEN_TO_ALL])
+def test_a_non_admin_user_is_answered_by_the_open_commands(env, command, msg):
+    """The dashboard cards' commands (and the live subscriptions) work for any user; the view frame holds no power."""
+    async def go():
+        hass = FakeHass()
+        live = await _start(env, hass)
+        hass.data["plan_studio"]["live"] = live
+        hass.data["plan_studio"]["manifest_version"] = "9.8.7"
+        plan = {"id": "p1", "name": "P", "revision": 1, "levels": [], "rules": []}
+        hass.data["plan_studio"]["store"] = types.SimpleNamespace(
+            plans=lambda: [plan], list=lambda: [{"id": "p1", "name": "P", "revision": 1}], get=lambda pid: dict(plan),
+            subscribe=lambda cb: (lambda: None))
+        out = []
+        conn = types.SimpleNamespace(
+            user=types.SimpleNamespace(is_admin=False, id="u7", permissions=_Perms(True)), subscriptions={},
+            send_result=lambda i, r=None: out.append(("result", r)),
+            send_error=lambda i, code, text: out.append(("error", code)),
+            send_message=lambda m: out.append(("message", m["event"])))
+        call = env.cmds[command](hass, conn, {"id": 1, "type": command, **msg})
+        if asyncio.iscoroutine(call):
+            await call
+        assert out and not [o for o in out if o[0] == "error" and o[1] == "unauthorized"]
+        for kind, body in out:
+            if kind == "message" and "plan" in body:
+                assert body["plan"]["id"] == "p1" and "power" not in body and "power" not in body["plan"]
+        if command == "plan_studio/view/subscribe":
+            assert [o for o in out if o[0] == "message" and o[1]["plan"]["id"] == "p1"]  # the first frame
 
     asyncio.run(go())
 
@@ -4080,6 +4147,22 @@ def test_a_tap_sets_a_virtual_switch_its_readers_see_it_and_a_refused_change_ans
     asyncio.run(go())
 
 
+def test_a_hand_command_that_trips_the_loop_breaker_does_not_blame_a_rule(env, caplog):
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _vstart(env, hass, clock=clock)
+        assert await _drain(hass)
+        with caplog.at_level("ERROR"):
+            for _ in range(5):
+                await live.user_command("p1", "sleep", "toggle", "u1")
+            with pytest.raises(env.live.CommandError):
+                await live.user_command("p1", "sleep", "toggle", "u1")
+        assert "virtual.sleep changes too fast; changes refused for 10 s" in caplog.text
+        assert "rule loop" not in caplog.text
+
+    asyncio.run(go())
+
+
 def test_a_tap_off_of_a_repeat_off_light_is_repeated_and_a_tap_ends_a_pending_repeat(env):
     async def go():
         hass, clock = FakeHass(), [100.0]
@@ -4100,6 +4183,45 @@ def test_a_tap_off_of_a_repeat_off_light_is_repeated_and_a_tap_ends_a_pending_re
     asyncio.run(go())
 
 
+class _Perms:
+    """connection.user.permissions: check_entity answers `ok` and records (entity_id, policy)."""
+
+    def __init__(self, ok):
+        self.ok, self.asked = ok, []
+
+    def check_entity(self, entity_id, policy):
+        self.asked.append((entity_id, policy))
+        return self.ok
+
+
+def test_device_command_needs_control_permission_for_the_entity_virtual_ones_too(env):
+    async def go():
+        hass, clock = FakeHass(), [0.0]
+        live = await _vstart(env, hass, clock=clock)
+        assert await _drain(hass)
+        hass.data["plan_studio"]["live"] = live
+        cmd = env.cmds["plan_studio/device/command"]
+        for ok in (False, True):
+            perms, sent = _Perms(ok), []
+            conn = types.SimpleNamespace(
+                user=types.SimpleNamespace(is_admin=False, id="u7", permissions=perms),
+                send_result=lambda i, r=None: sent.append(("result", i)),
+                send_error=lambda i, code, text: sent.append(("error", i, code, text)))
+            calls, hands = len(hass.services.calls), dict(live._hand)
+            for n, did in enumerate(("sw", "sleep")):
+                await cmd(hass, conn, {"id": n, "plan_id": "p1", "device_id": did, "do": "on"})
+            ents = [e for e, _ in perms.asked]
+            assert ents == ["switch.sock", "virtual.sleep"] and {p for _, p in perms.asked} == {"control"}
+            if ok:
+                assert sent == [("result", 0), ("result", 1)] and live.virtual.state("virtual.sleep") == "on"
+            else:
+                assert sent == [("error", n, "unauthorized", "not allowed for this user") for n in (0, 1)]
+                assert live.virtual.state("virtual.sleep") == "off"
+                assert len(hass.services.calls) == calls and live._hand == hands  # nothing sent, no hand context
+
+    asyncio.run(go())
+
+
 def test_device_command_is_open_to_every_user_and_answers_the_error_codes(env):
     import voluptuous as vol
 
@@ -4109,7 +4231,7 @@ def test_device_command_is_open_to_every_user_and_answers_the_error_codes(env):
         hass.data["plan_studio"]["live"] = live
         sent = []
         conn = types.SimpleNamespace(
-            user=types.SimpleNamespace(is_admin=False, id="u7"),
+            user=types.SimpleNamespace(is_admin=False, id="u7", permissions=_Perms(True)),
             send_result=lambda i, r=None: sent.append(("result", i, r)),
             send_error=lambda i, code, text: sent.append(("error", i, code)),
         )

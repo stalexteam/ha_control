@@ -281,6 +281,7 @@ describe('Plan card: command results', () => {
       return status();
     };
     expect(await fail({ code: 'not_allowed', message: 'x' })).toBe('cl: cannot be switched from here');
+    expect(await fail({ code: 'unauthorized', message: 'x' })).toBe('cl: not allowed for this user');
     expect(await fail({ code: 'unavailable', message: 'x' })).toBe('cl: no data from the device');
     expect(await fail({ code: 'not_ready', message: 'x' })).toBe('cl: Home Assistant is still starting');
     expect(await fail({ code: 'failed', message: 'Service light.turn_on timed out' })).toBe('cl: Service light.turn_on timed out');

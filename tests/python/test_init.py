@@ -166,3 +166,25 @@ def test_a_missing_cards_bundle_warns_once_and_does_not_fail_the_setup(setup_mod
     assert sum("plan-studio-cards.js" in r.getMessage() for r in caplog.records) == 1
     assert asyncio.run(module.async_unload_entry(hass, None)) is True
     assert module.extra_js == []
+
+
+def test_a_failing_cards_removal_does_not_keep_the_runtime_from_stopping(setup_module, tmp_path):
+    module, panels = setup_module
+    _with_bundle(module, tmp_path, True)
+    hass = FakeHass()
+    asyncio.run(module.async_setup_entry(hass, None))
+    stopped = []
+
+    class Live:
+        async def async_stop(self, save: bool = True) -> None:
+            stopped.append(save)
+
+    hass.data["plan_studio"]["live"] = Live()
+
+    def boom(hass, url):
+        raise RuntimeError("remove failed")
+
+    module.frontend.remove_extra_js_url = boom
+    with pytest.raises(RuntimeError, match="remove failed"):
+        asyncio.run(module.async_unload_entry(hass, None))
+    assert stopped == [True]

@@ -76,6 +76,5 @@ def subscribe_view(store, plan_id: str | None, send: Callable[[dict | None], Non
         if plan_id is None or changed_id == plan_id:
             send(current())
 
-    unsubscribe = store.subscribe(on_change)
-    send(current())
-    return unsubscribe
+    send(current())  # first: a frame that fails must leave no listener behind (the call is synchronous, no gap)
+    return store.subscribe(on_change)

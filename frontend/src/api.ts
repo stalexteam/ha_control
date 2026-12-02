@@ -93,7 +93,7 @@ export async function viewPlans(conn: HassLike['connection']): Promise<{ id: Id;
 /**
  * Switches a device of a saved plan as a person would (a dashboard card's tap): the server sends the call with the
  * user's context. Rejects with Home Assistant's error object `{ code, message }` (not_loaded, not_ready, not_found,
- * not_allowed, unavailable, failed).
+ * not_allowed, unauthorized, unavailable, failed).
  */
 export async function deviceCommand(conn: HassLike['connection'], planId: Id, deviceId: Id, action: 'on' | 'off' | 'toggle'): Promise<void> {
   await conn.sendMessagePromise<Record<string, never>>({

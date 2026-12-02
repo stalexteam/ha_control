@@ -597,8 +597,9 @@ class LiveRuntime:
         state = ("off" if was == "on" else "on") if service == "toggle" else service[len("turn_"):]
         allowed = "ok" if was is None or was == state else self._breaker.change(entity_id, self._now())
         if allowed == "trip":
-            _LOGGER.error("virtual switch %s changes too fast: a rule loop; changes refused for %d s", entity_id,
-                          LOOP_REFUSE)
+            _LOGGER.error(
+                "virtual switch %s changes too fast; changes refused for %d s" if hand else
+                "virtual switch %s changes too fast: a rule loop; changes refused for %d s", entity_id, LOOP_REFUSE)
         if allowed != "ok" or was is None or not self.virtual.set(entity_id, state):
             if hand:
                 if allowed != "ok":
@@ -624,7 +625,10 @@ class LiveRuntime:
 
     # --- a person's commands (dashboard cards) ---------------------------------
 
-    async def user_command(self, plan_id: str, device_id: str, do: str, user_id: str | None) -> None:
+    async def user_command(
+        self, plan_id: str, device_id: str, do: str, user_id: str | None,
+        allowed: Callable[[str], bool] | None = None,
+    ) -> None:
         """Switch a device of a saved plan as a person's hand on its switch would (a dashboard card's tap): do is on,
         off or toggle (from the state the entity really reads: on -> off, else on; not the commanded state a hidden
         bounce shows the rules). The call goes through _send with a context of the user (the logbook names the person):
@@ -633,7 +637,8 @@ class LiveRuntime:
         Nothing is recorded as an expected state: no retry, no bounce filter, no "not confirmed". The context is
         remembered as a hand context: its change is no wall switch press for the containers runtime, yet a person's
         change for the rules (_deliver).
-        Raises CommandError: not_ready (Home Assistant has not started), not_found (the plan or the device is not
+        allowed(entity_id) is the user's control permission of the target (the caller owns the connection); False raises
+        unauthorized. Raises CommandError: not_ready (Home Assistant has not started), not_found (the plan or the device is not
         saved), not_allowed (no rule could switch the device on: a valve, a sensor, a button, equipment without
         Controllable), unavailable (the entity is missing, unavailable or unknown: nothing is sent), failed (the call
         raised or timed out; a virtual switch refused the change: "virtual switch loop")."""
@@ -654,6 +659,10 @@ class LiveRuntime:
         if target is None:
             raise CommandError("not_allowed", "This device is not switched on and off")
         domain, _, entity_id = target
+        if allowed is not None and not allowed(entity_id):
+            # Home Assistant checks a real entity's call by itself only for the context's user; a virtual switch never
+            # reaches it, so the permission is asked for every target before anything is sent or remembered.
+            raise CommandError("unauthorized", "not allowed for this user")
         st = self._lookup(entity_id)
         if st is None or st[0] in ("unavailable", "unknown"):
             raise CommandError("unavailable", f"{entity_id} has no data")

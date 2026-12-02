@@ -43,7 +43,7 @@ const HIT_PX = 12;
 const FAILURE_MS = 5000;
 /** Worded reasons of the server's command error codes; any other code shows the server's message. */
 const REASON_KEYS = new Map([
-  ['not_allowed', 'card.error.not_allowed'], ['unavailable', 'card.error.unavailable'], ['not_ready', 'card.error.not_ready'],
+  ['not_allowed', 'card.error.not_allowed'], ['unauthorized', 'card.error.unauthorized'], ['unavailable', 'card.error.unavailable'], ['not_ready', 'card.error.not_ready'],
 ]);
 
 /**

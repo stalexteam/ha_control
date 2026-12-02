@@ -275,6 +275,7 @@ const en: Dict = {
   'card.updated': 'Plan Studio was updated: reload the page',
   'card.error.line': '{name}: {reason}',
   'card.error.not_allowed': 'cannot be switched from here',
+  'card.error.unauthorized': 'not allowed for this user',
   'card.error.unavailable': 'no data from the device',
   'card.error.not_ready': 'Home Assistant is still starting',
   'card.editor.plan': 'Plan',
