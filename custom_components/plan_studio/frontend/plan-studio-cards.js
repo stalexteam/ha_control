@@ -5690,9 +5690,9 @@ const on = /* @__PURE__ */ new WeakMap(), cu = Rn(class extends lu {
 `;
 class po {
   constructor(t) {
-    this.host = t, this.current = null, this.armed = !1, this.shown = (e) => {
+    this.host = t, this.current = null, this.armed = !1, this.el = null, this.shown = (e) => {
       const i = e;
-      i && queueMicrotask(() => {
+      this.el = i ?? null, i && queueMicrotask(() => {
         !i.isConnected || i.hasAttribute("open") || (typeof i.showModal == "function" ? i.showModal() : i.setAttribute("open", ""));
       });
     };
@@ -5705,10 +5705,19 @@ class po {
   }
   /** Closes without running anything and without a render. */
   clear() {
-    this.current = null, this.armed = !1;
+    this.current = null, this.armed = !1, this.closeElement();
   }
   close() {
-    this.current = null, this.armed = !1, this.host.requestUpdate();
+    this.current = null, this.armed = !1, this.closeElement(), this.host.requestUpdate();
+  }
+  /** Closes the element natively when it is open, so the focus goes back. */
+  closeElement() {
+    const t = this.el;
+    t && t.open && typeof t.close == "function" && t.close();
+  }
+  /** Closes when `a` is still the current question; a late event of an older one does nothing. */
+  closeFor(t) {
+    this.current === t && this.close();
   }
   /** Whether a click counts: a keyboard click always, a pointer click only after a pointerdown on the dialog. */
   counts(t) {
@@ -5719,18 +5728,18 @@ class po {
   }
   render() {
     const t = this.current;
-    return t ? L`<dialog class="confirm" ${cu(this.shown)} @cancel=${() => this.close()}
-      @close=${() => this.close()} @pointerdown=${() => {
+    return t ? L`<dialog class="confirm" ${cu(this.shown)} @cancel=${() => this.closeFor(t)}
+      @close=${() => this.closeFor(t)} @pointerdown=${() => {
       this.armed = !0;
     }}
       @click=${(e) => {
-      e.target.localName === "dialog" && this.counts(e) && this.close();
+      e.target.localName === "dialog" && this.counts(e) && this.closeFor(t);
     }}>
       <div class="box">
         <p class="text">${t.text}</p>${t.note ? L`<p class="note">${t.note}</p>` : w}
         <div class="buttons">
           <button type="button" data-act="cancel" autofocus @click=${(e) => {
-      this.counts(e) && this.close();
+      this.counts(e) && this.closeFor(t);
     }}>${x("card.confirm.cancel")}</button>
           <button type="button" data-act="confirm" @click=${(e) => {
       this.counts(e) && this.confirm(t);
@@ -5753,7 +5762,7 @@ function mo(n, t) {
   if (!(!(n != null && n.boiler) || !n.button || n.enabled === !1 || ((e = t == null ? void 0 : t.boiler) == null ? void 0 : e.mode) !== "auto"))
     return x("card.confirm.boilerAuto").replace(/\{rule\}/g, () => Wn(n));
 }
-const uu = "0.36.0", du = 5e3, wo = /* @__PURE__ */ new Map([
+const uu = "0.36.1", du = 5e3, wo = /* @__PURE__ */ new Map([
   ["not_allowed", "card.error.not_allowed"],
   ["unauthorized", "card.error.unauthorized"],
   ["unavailable", "card.error.unavailable"],
